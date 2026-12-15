@@ -55,12 +55,43 @@ export function StopIcon({ size = 18, className }: P) {
   );
 }
 
-/** The xo mark: a grey ✕ and a green ◇, as in xo-coworker's frame. */
-export function XoMark({ height = 14, className }: { height?: number; className?: string }) {
+/** quirq's "q", the mark on the app icon (llm-benchmark-dashboard/src/brand/quirq-mark.svg). */
+export function QuirqMark({ height = 16, className }: { height?: number; className?: string }) {
   return (
-    <svg height={height} width={(height * 42) / 20} viewBox="0 0 42 20" className={className} aria-label="xo">
-      <path d="M3 3.5 L9.5 10 L3 16.5 M19 3.5 L12.5 10 L19 16.5" fill="none" strokeWidth="2.5" stroke="var(--mark-x)" />
-      <path d="M30 3.5 L23.5 10 L30 16.5 M33 3.5 L39.5 10 L33 16.5" fill="none" strokeWidth="2.5" stroke="var(--mark-o)" />
+    <svg height={height} width={(height * 100) / 132} viewBox="0 0 100 132" className={className} aria-hidden="true">
+      <path
+        fill="currentColor"
+        fillRule="evenodd"
+        d="M50 0A50 50 0 0 1 100 50V118A14 14 0 0 1 86 132A14 14 0 0 1 72 118V94.87A50 50 0 1 1 50 0ZM50 33A17 17 0 1 0 50 67A17 17 0 1 0 50 33Z"
+      />
+    </svg>
+  );
+}
+
+/** The quirq app icon: the white "q" on a black rounded square. */
+export function QuirqIcon({ size = 32, className }: { size?: number; className?: string }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" className={className} aria-label="quirq">
+      <rect width="64" height="64" rx="14" fill="#000" />
+      <path
+        transform="translate(15,9) scale(0.34)"
+        fill="#f4f3f0"
+        fillRule="evenodd"
+        d="M50 0A50 50 0 0 1 100 50V118A14 14 0 0 1 86 132A14 14 0 0 1 72 118V94.87A50 50 0 1 1 50 0ZM50 33A17 17 0 1 0 50 67A17 17 0 1 0 50 33Z"
+      />
+    </svg>
+  );
+}
+
+/** The quirq wordmark, in the current text colour. Its descenders sit below the baseline. */
+export function QuirqWordmark({ height = 18, className }: { height?: number; className?: string }) {
+  return (
+    <svg height={height} width={(height * 296) / 119} viewBox="0 0 296 119" fill="currentColor" className={className} role="img" aria-label="quirq">
+      <path d="M65.2273 118.187V60.2472C65.2273 42.1488 51.3801 28.6661 32.5529 28.6661C14.0901 28.6661 0 42.9991 0 60.2472C0 79.0745 12.8754 92.1928 31.5812 92.1928C37.6545 92.1928 43.4848 90.0064 47.9791 86.4839V118.187H65.2273ZM32.5529 75.9163C23.6859 75.9163 17.2482 68.8713 17.2482 60.3687C17.2482 51.8661 23.6859 44.9425 32.5529 44.9425C41.4199 44.9425 47.9791 51.8661 47.9791 60.3687C47.9791 68.8713 41.4199 75.9163 32.5529 75.9163Z" />
+      <path d="M109.319 75.4304C100.452 75.4304 96.0795 67.5352 96.0795 58.3037V30.3665H78.8313V60.2472C78.8313 77.8598 89.2774 92.0713 109.319 92.0713C129.483 92.0713 139.929 77.8598 139.929 60.2472V30.3665H122.681V58.1823C122.681 67.5352 118.186 75.4304 109.319 75.4304Z" />
+      <path d="M164.708 21.378C170.538 21.378 175.275 16.6408 175.275 10.689C175.275 4.85863 170.538 -7.62939e-06 164.708 -7.62939e-06C158.877 -7.62939e-06 154.019 4.85863 154.019 10.689C154.019 16.6408 158.877 21.378 164.708 21.378ZM156.084 30.3665V90.4922H173.332V30.3665H156.084Z" />
+      <path d="M207.464 90.4922V56.6032C207.464 49.4367 211.594 45.0639 218.396 45.0639C221.554 45.0639 225.077 45.9142 227.992 47.6147V30.8524C224.955 29.5162 220.704 28.7874 216.817 28.7874C198.961 28.7874 190.216 40.5696 190.216 55.9958V90.4922H207.464Z" />
+      <path d="M295.77 118.187V60.2472C295.77 42.1488 281.923 28.6661 263.096 28.6661C244.633 28.6661 230.543 42.9991 230.543 60.2472C230.543 79.0745 243.418 92.1928 262.124 92.1928C268.197 92.1928 274.028 90.0064 278.522 86.4839V118.187H295.77ZM263.096 75.9163C254.229 75.9163 247.791 68.8713 247.791 60.3687C247.791 51.8661 254.229 44.9425 263.096 44.9425C271.963 44.9425 278.522 51.8661 278.522 60.3687C278.522 68.8713 271.963 75.9163 263.096 75.9163Z" />
     </svg>
   );
 }

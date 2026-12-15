@@ -1,5 +1,5 @@
 {
-  "name": "xo-chat",
+  "name": "quirq-chat",
   "version": "0.1.0",
   "private": true,
   "description": "A simple chat app for the inference API: sign in with xo, chat, conversations kept on the left.",

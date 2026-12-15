@@ -40,7 +40,12 @@ try {
   await page.goto(app);
   await page.getByRole("heading", { name: "What can I help with?" }).waitFor({ timeout: 30000 });
   const keys = await liveKeys(user.id);
-  check(keys.length === 1 && keys[0].name === "xo-chat" && keys[0].scopes.includes("inference"), "signing in made one xo-chat key with the inference scope");
+  check(keys.length === 1 && keys[0].name === "quirq-chat" && keys[0].scopes.includes("inference"), "signing in made one quirq-chat key with the inference scope");
+  check((await page.getByRole("img", { name: "quirq" }).count()) > 0 && (await page.title()) === "quirq chat", "quirq wordmark and name are shown");
+  await page.locator(".usage-left").filter({ hasNotText: "…" }).waitFor({ timeout: 15000 });
+  const before = await (await page.request.get(`${app}/api/usage`)).json();
+  console.log(`  usage at start: ${before.tokensUsed} used, ${before.tokensLeft} left of ${before.tokensLimit} (${before.plan})`);
+  check(before.tokensUsed === 0 && before.tokensLimit > 0 && before.tokensLeft === before.tokensLimit, "a new user starts with nothing used and the whole limit left");
   await page.waitForFunction(() => document.querySelector(".composer-model")?.textContent?.length > 0, null, { timeout: 15000 });
   await page.screenshot({ path: `${shots}/2-empty.png` });
 
@@ -63,6 +68,11 @@ try {
   console.log(`title in the sidebar: ${JSON.stringify(title)}`);
   check(title.length > 0 && title !== "New chat", "the chat shows in the sidebar with a title");
 
+  await page.waitForTimeout(1500);
+  const after = await (await page.request.get(`${app}/api/usage`)).json();
+  console.log(`  usage after one message: ${after.tokensUsed} used, ${after.tokensLeft} left; card says ${JSON.stringify(await page.locator(".usage-left").innerText())}`);
+  check(after.tokensUsed > 0 && after.tokensLeft === after.tokensLimit - after.tokensUsed && after.day.length > 0, "usage counts the chat, and used + left = the limit");
+
   await ask("What is my favourite colour? One word.");
   check(/teal/i.test(await lastAnswer()), "the model sees the earlier messages");
   await page.screenshot({ path: `${shots}/3-chat.png` });
@@ -77,6 +87,14 @@ try {
   await ask("Write a short Python function that adds two numbers, in a code block.");
   check((await page.locator(".codeblock").count()) > 0, "code comes back as a code block with a copy button");
   await page.screenshot({ path: `${shots}/4-code.png` });
+
+  await page.locator(".usage").click();
+  await page.getByRole("dialog", { name: "Usage" }).waitFor();
+  await page.locator(".usage-table td").first().waitFor({ timeout: 10000 });
+  check((await page.locator(".dialog .stat b").first().innerText()).replace(/\D/g, "") !== "0", "the usage panel shows tokens used, left and the limit, by model");
+  await page.screenshot({ path: `${shots}/4b-usage.png` });
+  await page.keyboard.press("Escape");
+  check((await page.getByRole("dialog").count()) === 0, "Esc closes the usage panel");
 
   const chatUrl = page.url();
   await page.reload();

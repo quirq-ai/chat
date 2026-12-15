@@ -75,3 +75,47 @@ export async function titleFor(key: string, model: string, question: string): Pr
     return null;
   }
 }
+
+type GatewayUsage = {
+  plan: string | null;
+  models: { model: string; requests: number; errors: number; prompt_tokens: number; completion_tokens: number }[];
+  limits: { rpm: number | null; concurrency: number | null; tokens_per_day: number | null; tokens_last_24h: number };
+};
+
+export type ModelUsage = { model: string; requests: number; inputTokens: number; outputTokens: number };
+export type Usage = {
+  plan: string | null;
+  tokensUsed: number; // in the last 24 hours, across all the user's keys: what the daily limit counts
+  tokensLimit: number | null; // null: no limit
+  tokensLeft: number | null;
+  rpm: number | null;
+  concurrency: number | null;
+  day: ModelUsage[];
+  month: ModelUsage[];
+};
+
+async function usageSince(key: string, days: number): Promise<GatewayUsage> {
+  const res = await gatewayFetch(key, `/usage?days=${days}`, { signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw await errorOf(res);
+  return (await res.json()) as GatewayUsage;
+}
+
+const byModel = (u: GatewayUsage): ModelUsage[] =>
+  u.models.map((m) => ({ model: m.model, requests: m.requests, inputTokens: m.prompt_tokens, outputTokens: m.completion_tokens }));
+
+/** What the user has used and has left, as the gateway counts it. */
+export async function usageFor(key: string): Promise<Usage> {
+  const [day, month] = await Promise.all([usageSince(key, 1), usageSince(key, 30)]);
+  const limit = day.limits.tokens_per_day;
+  const used = day.limits.tokens_last_24h;
+  return {
+    plan: day.plan,
+    tokensUsed: used,
+    tokensLimit: limit,
+    tokensLeft: limit === null ? null : Math.max(0, limit - used),
+    rpm: day.limits.rpm,
+    concurrency: day.limits.concurrency,
+    day: byModel(day),
+    month: byModel(month),
+  };
+}

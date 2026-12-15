@@ -3,8 +3,8 @@ import { ClerkProvider } from "@clerk/nextjs";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "xo chat",
-  description: "Chat with the open models on xo inference.",
+  title: "quirq chat",
+  description: "Chat with the open models on quirq inference.",
   icons: { icon: "/favicon.svg" },
 };
 

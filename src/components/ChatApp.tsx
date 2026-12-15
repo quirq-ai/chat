@@ -2,6 +2,7 @@
 import { UserButton } from "@clerk/nextjs";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Conversation, ConversationRow, MessageRow } from "@/lib/db";
+import type { Usage } from "@/lib/inference";
 import {
   ArrowDownIcon,
   ChevronDownIcon,
@@ -15,10 +16,13 @@ import {
   RetryIcon,
   SendIcon,
   SidebarIcon,
+  QuirqIcon,
+  QuirqMark,
+  QuirqWordmark,
   StopIcon,
-  XoMark,
 } from "./Icons";
 import { CopyButton, Markdown } from "./Markdown";
+import { UsageCard, UsagePanel } from "./Usage";
 
 type UiStatus = MessageRow["status"] | "streaming";
 type UiMessage = {
@@ -34,7 +38,6 @@ type Props = {
   conversations: ConversationRow[];
   initial: Conversation | null;
   userName: string;
-  plan: string;
   keyError: string | null;
 };
 
@@ -73,7 +76,7 @@ function groupOf(updatedAt: number, now: Date): string {
   return "Older";
 }
 
-export function ChatApp({ conversations: initialList, initial, userName, plan, keyError }: Props) {
+export function ChatApp({ conversations: initialList, initial, userName, keyError }: Props) {
   const [conversations, setConversations] = useState(initialList);
   const [activeId, setActiveId] = useState<string | null>(initial?.id ?? null);
   const [messages, setMessages] = useState<UiMessage[]>(() => (initial ? initial.messages.map(toUi) : []));
@@ -87,6 +90,9 @@ export function ChatApp({ conversations: initialList, initial, userName, plan, k
   const [drawer, setDrawer] = useState(false); // phone: the sidebar slides over the chat
   const [banner, setBanner] = useState<string | null>(keyError);
   const [atBottom, setAtBottom] = useState(true);
+  const [usage, setUsage] = useState<Usage | null>(null);
+  const [usageError, setUsageError] = useState<string | null>(null);
+  const [usageOpen, setUsageOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -120,6 +126,25 @@ export function ChatApp({ conversations: initialList, initial, userName, plan, k
       live = false;
     };
   }, []);
+
+  const loadUsage = useCallback(async () => {
+    try {
+      const res = await fetch("/api/usage");
+      const body = await res.json();
+      if (!res.ok) throw new Error(body.error || `The server answered ${res.status}.`);
+      setUsage(body as Usage);
+      setUsageError(null);
+    } catch (e) {
+      setUsageError((e as Error).message);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadUsage();
+    const onFocus = () => void loadUsage();
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [loadUsage]);
 
   // Keep the newest words in view while the answer streams, unless the reader scrolled up.
   useLayoutEffect(() => {
@@ -233,6 +258,7 @@ export function ChatApp({ conversations: initialList, initial, userName, plan, k
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       setStreaming(false);
+      void loadUsage();
     }
   }
 
@@ -357,8 +383,8 @@ export function ChatApp({ conversations: initialList, initial, userName, plan, k
       <aside className="side" aria-label="Chats">
         <div className="side-top">
           <a className="brand" href="/" onClick={(e) => (e.preventDefault(), void open(null))}>
-            <XoMark height={14} />
-            <b>Chat</b>
+            <QuirqWordmark height={19} />
+            <span className="brand-name">chat</span>
           </a>
           <button className="icon-btn" type="button" onClick={toggleSidebar} aria-label="Close sidebar" title="Close sidebar">
             <SidebarIcon />
@@ -389,11 +415,12 @@ export function ChatApp({ conversations: initialList, initial, userName, plan, k
             </section>
           ))}
         </nav>
+        <UsageCard usage={usage} error={usageError} onOpen={() => (setUsageOpen(true), void loadUsage())} />
         <div className="side-foot">
           <UserButton />
           <div className="who">
             <span className="who-name">{userName}</span>
-            <span className="who-plan">{plan === "pro" ? "Pro plan" : "Free plan"}</span>
+            <span className="who-plan">{usage?.plan === "pro" ? "Pro plan" : "Free plan"}</span>
           </div>
         </div>
       </aside>
@@ -427,7 +454,7 @@ export function ChatApp({ conversations: initialList, initial, userName, plan, k
         <div className="scroll" ref={scrollRef} onScroll={onScroll}>
           {empty ? (
             <div className="hero">
-              <XoMark height={28} />
+              <QuirqIcon size={48} />
               <h1>What can I help with?</h1>
             </div>
           ) : (
@@ -485,7 +512,7 @@ export function ChatApp({ conversations: initialList, initial, userName, plan, k
                   send();
                 }
               }}
-              placeholder="Message xo chat"
+              placeholder="Message quirq chat"
               rows={1}
               autoFocus
               aria-label="Message"
@@ -518,9 +545,10 @@ export function ChatApp({ conversations: initialList, initial, userName, plan, k
               )}
             </div>
           </form>
-          <p className="fineprint">Answers come from open models on xo inference and can be wrong. Check what matters.</p>
+          <p className="fineprint">Answers come from open models on quirq inference and can be wrong. Check what matters.</p>
         </div>
       </main>
+      {usageOpen && <UsagePanel usage={usage} error={usageError} onClose={() => setUsageOpen(false)} />}
     </div>
   );
 }
@@ -530,7 +558,7 @@ function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: bool
   return (
     <div className="msg msg--assistant">
       <div className="avatar" aria-hidden="true">
-        <XoMark height={9} />
+        <QuirqMark height={13} />
       </div>
       <div className="msg-body">
         {m.reasoning && (
@@ -591,7 +619,7 @@ function ModelPicker({ models, model, onPick }: { models: string[]; model: strin
   return (
     <div className="picker" ref={ref}>
       <button type="button" className="picker-btn" onClick={() => setOpenMenu((o) => !o)} aria-haspopup="listbox" aria-expanded={openMenu}>
-        <span className="picker-name">xo chat</span>
+        <span className="picker-name">quirq chat</span>
         <span className="picker-model">{model || "…"}</span>
         <ChevronDownIcon size={14} />
       </button>

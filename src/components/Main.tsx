@@ -4,9 +4,9 @@ import { redirect } from "next/navigation";
 import { connection } from "next/server";
 import { getConversation, listConversations } from "@/lib/db";
 import { configured } from "@/lib/inference";
-import { keyFor, planOf } from "@/lib/key";
+import { keyFor } from "@/lib/key";
 import { ChatApp } from "./ChatApp";
-import { XoMark } from "./Icons";
+import { QuirqIcon } from "./Icons";
 
 /** The whole app for one URL: the sign-in page, or the chat with `id` open (null: a new chat). */
 export async function Main({ id }: { id: string | null }) {
@@ -33,7 +33,6 @@ export async function Main({ id }: { id: string | null }) {
       conversations={listConversations(userId)}
       initial={conversation}
       userName={name}
-      plan={planOf(user?.publicMetadata)}
       keyError={keyError}
     />
   );
@@ -43,9 +42,9 @@ function Landing() {
   return (
     <main className="landing">
       <div className="landing-card">
-        <XoMark height={30} />
-        <h1>xo chat</h1>
-        <p>Chat with the open models running on xo inference. Sign in with your xo account to start.</p>
+        <QuirqIcon size={56} />
+        <h1>quirq chat</h1>
+        <p>Chat with the open models running on quirq inference. Sign in with your xo account to start.</p>
         <SignInButton mode="modal">
           <button type="button" className="btn btn--primary">
             Sign in with xo
@@ -66,7 +65,7 @@ function Setup() {
   return (
     <main className="landing">
       <div className="landing-card">
-        <XoMark height={30} />
+        <QuirqIcon size={56} />
         <h1>Almost there</h1>
         <p>
           This server is missing its settings. Set <code>CLERK_SECRET_KEY</code>, <code>NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY</code> and{" "}

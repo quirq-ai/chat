@@ -1,10 +1,11 @@
 // Each user chats with their own inference key, a Clerk API key the gateway accepts (scope `inference`).
-// On sign-in the app reuses the key the user already has, or makes one. The secret stays on the server:
+// On sign-in the app reuses the key the user already has (its own first), or makes one. The secret stays on the server:
 // it is kept in memory only and never sent to the browser.
 import { clerkClient } from "@clerk/nextjs/server";
 
 export const SCOPE = "inference";
-export const KEY_NAME = "xo-chat";
+export const KEY_NAME = "quirq-chat";
+const OURS = new Set([KEY_NAME, "xo-chat"]); // the app's keys, under its old name too
 const PLANS = new Set(["free", "pro"]);
 
 const keys = new Map<string, string>();
@@ -36,7 +37,7 @@ async function provision(userId: string): Promise<string> {
   const { data } = await clerk.apiKeys.list({ subject: userId });
   const live = data
     .filter((k) => !k.revoked && !k.expired && (k.scopes ?? []).includes(SCOPE))
-    .sort((a, b) => Number(b.name === KEY_NAME) - Number(a.name === KEY_NAME) || b.createdAt - a.createdAt);
+    .sort((a, b) => Number(OURS.has(b.name)) - Number(OURS.has(a.name)) || b.createdAt - a.createdAt);
   for (const k of live) {
     const { secret } = await clerk.apiKeys.getSecret(k.id);
     if (secret) return secret;
@@ -46,7 +47,7 @@ async function provision(userId: string): Promise<string> {
     name: KEY_NAME,
     subject: userId,
     createdBy: userId,
-    description: "Made by xo chat when you signed in; used for your chats.",
+    description: "Made by quirq chat when you signed in; used for your chats.",
     scopes: [SCOPE],
     claims: { plan: planOf(user.publicMetadata) },
   });
