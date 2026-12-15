@@ -1,0 +1,708 @@
+"use client";
+import { UserButton } from "@clerk/nextjs";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { Conversation, ConversationRow, MessageRow } from "@/lib/db";
+import {
+  ArrowDownIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  DeleteIcon,
+  EditIcon,
+  LightbulbIcon,
+  MenuIcon,
+  MoreIcon,
+  NewChatIcon,
+  RetryIcon,
+  SendIcon,
+  SidebarIcon,
+  StopIcon,
+  XoMark,
+} from "./Icons";
+import { CopyButton, Markdown } from "./Markdown";
+
+type UiStatus = MessageRow["status"] | "streaming";
+type UiMessage = {
+  key: string;
+  id?: number;
+  role: MessageRow["role"];
+  content: string;
+  reasoning: string;
+  status: UiStatus;
+  error?: string;
+};
+type Props = {
+  conversations: ConversationRow[];
+  initial: Conversation | null;
+  userName: string;
+  plan: string;
+  keyError: string | null;
+};
+
+const SUGGESTIONS = [
+  { title: "Explain a concept", prompt: "Explain how a transformer language model works, in plain words." },
+  { title: "Write some code", prompt: "Write a Python function that checks whether a string is a palindrome, with tests." },
+  { title: "Help me plan", prompt: "Help me plan a focused week: three goals, and what to do each day." },
+  { title: "Brainstorm", prompt: "Give me 10 name ideas for a small app that tracks reading habits." },
+];
+
+let seq = 0;
+const nextKey = () => `m${Date.now().toString(36)}${(seq++).toString(36)}`;
+const toUi = (m: MessageRow): UiMessage => ({ key: `db${m.id}`, ...m });
+
+function readStored(name: string): string | null {
+  try {
+    return localStorage.getItem(`xo-chat:${name}`);
+  } catch {
+    return null;
+  }
+}
+function store(name: string, value: string) {
+  try {
+    localStorage.setItem(`xo-chat:${name}`, value);
+  } catch {
+    /* private mode */
+  }
+}
+
+function groupOf(updatedAt: number, now: Date): string {
+  const day = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  if (updatedAt >= day) return "Today";
+  if (updatedAt >= day - 86_400_000) return "Yesterday";
+  if (updatedAt >= day - 7 * 86_400_000) return "Previous 7 days";
+  if (updatedAt >= day - 30 * 86_400_000) return "Previous 30 days";
+  return "Older";
+}
+
+export function ChatApp({ conversations: initialList, initial, userName, plan, keyError }: Props) {
+  const [conversations, setConversations] = useState(initialList);
+  const [activeId, setActiveId] = useState<string | null>(initial?.id ?? null);
+  const [messages, setMessages] = useState<UiMessage[]>(() => (initial ? initial.messages.map(toUi) : []));
+  const [streaming, setStreaming] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [models, setModels] = useState<string[]>([]);
+  const [model, setModel] = useState<string>(initial?.model ?? "");
+  const [think, setThink] = useState(false);
+  const [input, setInput] = useState("");
+  const [sidebar, setSidebar] = useState(true); // desktop: shown or folded away
+  const [drawer, setDrawer] = useState(false); // phone: the sidebar slides over the chat
+  const [banner, setBanner] = useState<string | null>(keyError);
+  const [atBottom, setAtBottom] = useState(true);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const stickRef = useRef(true);
+
+  // Settings this device remembers.
+  useEffect(() => {
+    setThink(readStored("think") === "1");
+    if (readStored("sidebar") === "0") setSidebar(false);
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    fetch("/api/models")
+      .then((r) => r.json())
+      .then((body: { models?: string[]; default?: string | null; error?: string }) => {
+        if (!live) return;
+        const list = body.models ?? [];
+        setModels(list);
+        if (body.error && !list.length) setBanner((b) => b ?? `Models: ${body.error}`);
+        setModel((current) => {
+          if (current && list.includes(current)) return current;
+          const saved = readStored("model");
+          if (saved && list.includes(saved)) return saved;
+          return body.default ?? list[0] ?? current;
+        });
+      })
+      .catch(() => live && setBanner((b) => b ?? "Could not reach the server to list models."));
+    return () => {
+      live = false;
+    };
+  }, []);
+
+  // Keep the newest words in view while the answer streams, unless the reader scrolled up.
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el && stickRef.current) el.scrollTop = el.scrollHeight;
+  }, [messages]);
+
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    stickRef.current = near;
+    setAtBottom(near);
+  };
+  const toBottom = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    stickRef.current = true;
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+  };
+
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
+  }, [input]);
+
+  const patchLast = useCallback((fn: (m: UiMessage) => UiMessage) => {
+    setMessages((list) => {
+      const i = list.length - 1;
+      if (i < 0 || list[i].role !== "assistant") return list;
+      const copy = list.slice();
+      copy[i] = fn(list[i]);
+      return copy;
+    });
+  }, []);
+
+  const stop = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, []);
+
+  const touch = (id: string, fields: Partial<ConversationRow> = {}) =>
+    setConversations((list) => {
+      const found = list.find((c) => c.id === id);
+      const row: ConversationRow = { id, title: "New chat", model: null, ...found, ...fields, updatedAt: Date.now() };
+      return [row, ...list.filter((c) => c.id !== id)];
+    });
+
+  async function run(body: Record<string, unknown>) {
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setStreaming(true);
+    stickRef.current = true;
+    let conversationId = (body.conversationId as string | undefined) ?? null;
+    try {
+      const res = await fetch("/api/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ...body, model, think }),
+        signal: controller.signal,
+      });
+      if (!res.ok || !res.body) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `The server answered ${res.status}.`);
+      }
+      const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += value;
+        let nl: number;
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          const line = buffer.slice(0, nl);
+          buffer = buffer.slice(nl + 1);
+          if (!line.trim()) continue;
+          const ev = JSON.parse(line);
+          switch (ev.type) {
+            case "start":
+              conversationId = ev.conversationId;
+              if (ev.created) {
+                setActiveId(ev.conversationId);
+                window.history.replaceState(null, "", `/c/${ev.conversationId}`);
+              }
+              touch(ev.conversationId, ev.created ? { title: ev.title, model } : {});
+              break;
+            case "reasoning":
+              patchLast((m) => ({ ...m, reasoning: m.reasoning + ev.text }));
+              break;
+            case "text":
+              patchLast((m) => ({ ...m, content: m.content + ev.text }));
+              break;
+            case "done":
+              patchLast((m) => ({ ...m, id: ev.messageId, status: ev.status }));
+              break;
+            case "error":
+              patchLast((m) => ({ ...m, status: "error", error: ev.message }));
+              break;
+            case "title":
+              if (conversationId) touch(conversationId, { title: ev.title });
+              break;
+          }
+        }
+      }
+      patchLast((m) => (m.status === "streaming" ? { ...m, status: "done" } : m));
+    } catch (e) {
+      if (controller.signal.aborted) patchLast((m) => ({ ...m, status: "stopped" }));
+      else patchLast((m) => ({ ...m, status: "error", error: (e as Error).message }));
+    } finally {
+      if (abortRef.current === controller) abortRef.current = null;
+      setStreaming(false);
+    }
+  }
+
+  function send(text?: string) {
+    const content = (text ?? input).trim();
+    if (!content || streaming) return;
+    setInput("");
+    setMessages((list) => [
+      ...list,
+      { key: nextKey(), role: "user", content, reasoning: "", status: "done" },
+      { key: nextKey(), role: "assistant", content: "", reasoning: "", status: "streaming" },
+    ]);
+    void run({ conversationId: activeId ?? undefined, content });
+  }
+
+  function regenerate() {
+    if (!activeId || streaming) return;
+    setMessages((list) => {
+      let end = list.length;
+      while (end > 0 && list[end - 1].role === "assistant") end--;
+      return [...list.slice(0, end), { key: nextKey(), role: "assistant", content: "", reasoning: "", status: "streaming" }];
+    });
+    void run({ conversationId: activeId, regenerate: true });
+  }
+
+  const open = useCallback(
+    async (id: string | null, push = true) => {
+      stop();
+      setDrawer(false);
+      setActiveId(id);
+      if (push) window.history.pushState(null, "", id ? `/c/${id}` : "/");
+      if (!id) {
+        setMessages([]);
+        setTimeout(() => inputRef.current?.focus(), 0);
+        return;
+      }
+      setLoading(true);
+      setMessages([]);
+      try {
+        const res = await fetch(`/api/conversations/${id}`);
+        if (!res.ok) throw new Error();
+        const { conversation } = (await res.json()) as { conversation: Conversation };
+        setMessages(conversation.messages.map(toUi));
+        if (conversation.model) setModel((m) => (models.length && !models.includes(conversation.model!) ? m : conversation.model!));
+        stickRef.current = true;
+      } catch {
+        setActiveId(null);
+        window.history.replaceState(null, "", "/");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [models, stop],
+  );
+
+  useEffect(() => {
+    const onPop = () => {
+      const m = /^\/c\/([\w-]+)/.exec(window.location.pathname);
+      void open(m ? m[1] : null, false);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [open]);
+
+  async function rename(id: string, title: string) {
+    const clean = title.trim();
+    if (!clean) return;
+    touch(id, { title: clean });
+    await fetch(`/api/conversations/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title: clean }),
+    });
+  }
+
+  async function remove(id: string) {
+    const row = conversations.find((c) => c.id === id);
+    if (!confirm(`Delete “${row?.title ?? "this chat"}”? This can't be undone.`)) return;
+    const res = await fetch(`/api/conversations/${id}`, { method: "DELETE" });
+    if (!res.ok) return;
+    setConversations((list) => list.filter((c) => c.id !== id));
+    if (id === activeId) void open(null);
+  }
+
+  // Shortcuts: ⌘/Ctrl+Shift+O starts a new chat, Esc stops an answer.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        void open(null);
+      } else if (e.key === "Escape" && abortRef.current) stop();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, stop]);
+
+  const groups = useMemo(() => {
+    const now = new Date();
+    const out: { label: string; rows: ConversationRow[] }[] = [];
+    for (const c of conversations) {
+      const label = groupOf(c.updatedAt, now);
+      const last = out.at(-1);
+      if (last?.label === label) last.rows.push(c);
+      else out.push({ label, rows: [c] });
+    }
+    return out;
+  }, [conversations]);
+
+  const lastAssistant = messages.findLastIndex((m) => m.role === "assistant");
+  const empty = messages.length === 0 && !loading;
+  const toggleSidebar = () => {
+    if (window.matchMedia("(max-width: 767px)").matches) setDrawer((d) => !d);
+    else
+      setSidebar((s) => {
+        store("sidebar", s ? "0" : "1");
+        return !s;
+      });
+  };
+
+  return (
+    <div className={`app ${sidebar ? "" : "app--folded"} ${drawer ? "app--drawer" : ""}`}>
+      <aside className="side" aria-label="Chats">
+        <div className="side-top">
+          <a className="brand" href="/" onClick={(e) => (e.preventDefault(), void open(null))}>
+            <XoMark height={14} />
+            <b>Chat</b>
+          </a>
+          <button className="icon-btn" type="button" onClick={toggleSidebar} aria-label="Close sidebar" title="Close sidebar">
+            <SidebarIcon />
+          </button>
+        </div>
+        <button className="new-chat" type="button" onClick={() => void open(null)}>
+          <NewChatIcon size={16} />
+          <span>New chat</span>
+          <kbd>⇧⌘O</kbd>
+        </button>
+        <nav className="history">
+          {groups.length === 0 && <p className="history-empty">Your chats will show up here.</p>}
+          {groups.map((g) => (
+            <section key={g.label}>
+              <h3>{g.label}</h3>
+              <ul>
+                {g.rows.map((c) => (
+                  <HistoryRow
+                    key={c.id}
+                    row={c}
+                    active={c.id === activeId}
+                    onOpen={() => void open(c.id)}
+                    onRename={(t) => void rename(c.id, t)}
+                    onDelete={() => void remove(c.id)}
+                  />
+                ))}
+              </ul>
+            </section>
+          ))}
+        </nav>
+        <div className="side-foot">
+          <UserButton />
+          <div className="who">
+            <span className="who-name">{userName}</span>
+            <span className="who-plan">{plan === "pro" ? "Pro plan" : "Free plan"}</span>
+          </div>
+        </div>
+      </aside>
+      <div className="scrim" onClick={() => setDrawer(false)} aria-hidden="true" />
+
+      <main className="main">
+        <header className="bar">
+          <button className="icon-btn bar-toggle" type="button" onClick={toggleSidebar} aria-label="Open sidebar" title="Open sidebar">
+            <span className="only-phone">
+              <MenuIcon />
+            </span>
+            <span className="only-desk">
+              <SidebarIcon />
+            </span>
+          </button>
+          <ModelPicker models={models} model={model} onPick={(m) => (setModel(m), store("model", m))} />
+          <button className="icon-btn bar-new" type="button" onClick={() => void open(null)} aria-label="New chat" title="New chat">
+            <NewChatIcon />
+          </button>
+        </header>
+
+        {banner && (
+          <div className="banner" role="alert">
+            <span>{banner}</span>
+            <button className="icon-btn" type="button" onClick={() => setBanner(null)} aria-label="Dismiss">
+              <CloseIcon size={16} />
+            </button>
+          </div>
+        )}
+
+        <div className="scroll" ref={scrollRef} onScroll={onScroll}>
+          {empty ? (
+            <div className="hero">
+              <XoMark height={28} />
+              <h1>What can I help with?</h1>
+            </div>
+          ) : (
+            <div className="thread">
+              {loading && <div className="thread-loading">Loading…</div>}
+              {messages.map((m, i) =>
+                m.role === "user" ? (
+                  <div key={m.key} className="msg msg--user">
+                    <div className="bubble">{m.content}</div>
+                  </div>
+                ) : (
+                  <AssistantMessage
+                    key={m.key}
+                    m={m}
+                    last={i === lastAssistant}
+                    busy={streaming}
+                    onRetry={regenerate}
+                  />
+                ),
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="dock">
+          {!atBottom && !empty && (
+            <button className="to-bottom" type="button" onClick={toBottom} aria-label="Scroll to the newest message">
+              <ArrowDownIcon size={16} />
+            </button>
+          )}
+          {empty && (
+            <div className="suggestions">
+              {SUGGESTIONS.map((s) => (
+                <button key={s.title} type="button" onClick={() => send(s.prompt)}>
+                  <b>{s.title}</b>
+                  <span>{s.prompt}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          <form
+            className="composer"
+            onSubmit={(e) => {
+              e.preventDefault();
+              send();
+            }}
+          >
+            <textarea
+              ref={inputRef}
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+              placeholder="Message xo chat"
+              rows={1}
+              autoFocus
+              aria-label="Message"
+            />
+            <div className="composer-row">
+              <button
+                type="button"
+                className={`chip ${think ? "chip--on" : ""}`}
+                aria-pressed={think}
+                title={think ? "The model thinks before it answers (slower, better on hard questions)" : "Fast answers, no thinking"}
+                onClick={() =>
+                  setThink((t) => {
+                    store("think", t ? "0" : "1");
+                    return !t;
+                  })
+                }
+              >
+                <LightbulbIcon size={16} />
+                <span>Think</span>
+              </button>
+              <span className="composer-model">{model}</span>
+              {streaming ? (
+                <button type="button" className="send send--stop" onClick={stop} aria-label="Stop answering" title="Stop (Esc)">
+                  <StopIcon size={18} />
+                </button>
+              ) : (
+                <button type="submit" className="send" disabled={!input.trim() || !model} aria-label="Send" title="Send (Enter)">
+                  <SendIcon size={18} />
+                </button>
+              )}
+            </div>
+          </form>
+          <p className="fineprint">Answers come from open models on xo inference and can be wrong. Check what matters.</p>
+        </div>
+      </main>
+    </div>
+  );
+}
+
+function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: boolean; busy: boolean; onRetry: () => void }) {
+  const thinking = m.status === "streaming" && !m.content;
+  return (
+    <div className="msg msg--assistant">
+      <div className="avatar" aria-hidden="true">
+        <XoMark height={9} />
+      </div>
+      <div className="msg-body">
+        {m.reasoning && (
+          <details className="reasoning" open={m.status === "streaming" && !m.content}>
+            <summary>{m.status === "streaming" && !m.content ? "Thinking…" : "Thoughts"}</summary>
+            <div className="reasoning-text">{m.reasoning}</div>
+          </details>
+        )}
+        {m.content ? <Markdown text={m.content} /> : thinking && !m.reasoning ? <Dots /> : null}
+        {m.status === "streaming" && m.content && <span className="caret" aria-hidden="true" />}
+        {m.status === "stopped" && <p className="note">Stopped.</p>}
+        {m.status === "error" && (
+          <div className="note note--error">
+            <span>{m.error || "Something went wrong."}</span>
+            {last && !busy && (
+              <button type="button" className="link-btn" onClick={onRetry}>
+                Try again
+              </button>
+            )}
+          </div>
+        )}
+        {m.status !== "streaming" && m.status !== "error" && (
+          <div className="msg-actions">
+            {m.content && <CopyButton text={m.content} />}
+            {last && !busy && (
+              <button type="button" className="icon-btn" onClick={onRetry} aria-label="Answer again" title="Answer again">
+                <RetryIcon size={16} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Dots() {
+  return (
+    <span className="dots" role="status" aria-label="Answering">
+      <i />
+      <i />
+      <i />
+    </span>
+  );
+}
+
+function ModelPicker({ models, model, onPick }: { models: string[]; model: string; onPick: (m: string) => void }) {
+  const [openMenu, setOpenMenu] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!openMenu) return;
+    const close = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setOpenMenu(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [openMenu]);
+  return (
+    <div className="picker" ref={ref}>
+      <button type="button" className="picker-btn" onClick={() => setOpenMenu((o) => !o)} aria-haspopup="listbox" aria-expanded={openMenu}>
+        <span className="picker-name">xo chat</span>
+        <span className="picker-model">{model || "…"}</span>
+        <ChevronDownIcon size={14} />
+      </button>
+      {openMenu && (
+        <ul className="menu" role="listbox">
+          {models.length === 0 && <li className="menu-empty">No models are loaded right now.</li>}
+          {models.map((id) => (
+            <li key={id}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={id === model}
+                onClick={() => {
+                  onPick(id);
+                  setOpenMenu(false);
+                }}
+              >
+                <span>{id}</span>
+                {id === model && <span className="tick">✓</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function HistoryRow({
+  row,
+  active,
+  onOpen,
+  onRename,
+  onDelete,
+}: {
+  row: ConversationRow;
+  active: boolean;
+  onOpen: () => void;
+  onRename: (title: string) => void;
+  onDelete: () => void;
+}) {
+  const [menu, setMenu] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(row.title);
+  const ref = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (!menu) return;
+    const close = (e: MouseEvent) => {
+      if (!ref.current?.contains(e.target as Node)) setMenu(false);
+    };
+    document.addEventListener("mousedown", close);
+    return () => document.removeEventListener("mousedown", close);
+  }, [menu]);
+
+  if (editing) {
+    return (
+      <li className="row row--editing" ref={ref}>
+        <input
+          autoFocus
+          value={draft}
+          aria-label="Chat title"
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={() => {
+            setEditing(false);
+            if (draft.trim() && draft !== row.title) onRename(draft);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") e.currentTarget.blur();
+            if (e.key === "Escape") {
+              setDraft(row.title);
+              setEditing(false);
+            }
+          }}
+        />
+      </li>
+    );
+  }
+  return (
+    <li className={`row ${active ? "row--on" : ""} ${menu ? "row--menu" : ""}`} ref={ref}>
+      <a href={`/c/${row.id}`} onClick={(e) => (e.preventDefault(), onOpen())} title={row.title}>
+        {row.title}
+      </a>
+      <button type="button" className="row-more" aria-label={`Options for ${row.title}`} onClick={() => setMenu((m) => !m)}>
+        <MoreIcon size={16} />
+      </button>
+      {menu && (
+        <div className="menu row-menu" role="menu">
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setMenu(false);
+              setDraft(row.title);
+              setEditing(true);
+            }}
+          >
+            <EditIcon size={16} /> Rename
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="danger"
+            onClick={() => {
+              setMenu(false);
+              onDelete();
+            }}
+          >
+            <DeleteIcon size={16} /> Delete
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}

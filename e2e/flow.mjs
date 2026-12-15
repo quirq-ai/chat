@@ -1,0 +1,151 @@
+// End-to-end check against the real Clerk instance and the real inference gateway.
+// Makes a throwaway user, signs in as it, chats, and checks keys, history, rename, delete and stop;
+// then revokes the user's keys and deletes the user.
+// Run:  node --env-file=.env.local e2e/flow.mjs <app url> <screenshot dir>
+import { createClerkClient } from "@clerk/backend";
+import { clerk, clerkSetup, setupClerkTestingToken } from "@clerk/testing/playwright";
+import { chromium, devices } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+
+const [app = "http://localhost:3210", shots = "e2e/shots"] = process.argv.slice(2);
+mkdirSync(shots, { recursive: true });
+process.env.CLERK_PUBLISHABLE_KEY = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
+const bapi = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
+const stamp = Date.now().toString(36);
+const email = `xo-chat-e2e-${stamp}+clerk_test@example.com`;
+const check = (ok, what) => {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${what}`);
+  if (!ok) process.exitCode = 1;
+};
+const liveKeys = async (id) => (await bapi.apiKeys.list({ subject: id })).data.filter((k) => !k.revoked);
+
+const user = await bapi.users.createUser({ emailAddress: [email], username: `e2e${stamp}`, firstName: "Test", skipPasswordRequirement: true });
+console.log("throwaway user made");
+let browser;
+try {
+  browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
+  await clerkSetup();
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2 });
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  await setupClerkTestingToken({ page });
+
+  await page.goto(app);
+  await page.getByRole("button", { name: "Sign in with xo" }).waitFor();
+  await page.screenshot({ path: `${shots}/1-sign-in.png` });
+  check((await liveKeys(user.id)).length === 0, "no key before signing in");
+
+  await clerk.signIn({ page, emailAddress: email });
+  await page.goto(app);
+  await page.getByRole("heading", { name: "What can I help with?" }).waitFor({ timeout: 30000 });
+  const keys = await liveKeys(user.id);
+  check(keys.length === 1 && keys[0].name === "xo-chat" && keys[0].scopes.includes("inference"), "signing in made one xo-chat key with the inference scope");
+  await page.waitForFunction(() => document.querySelector(".composer-model")?.textContent?.length > 0, null, { timeout: 15000 });
+  await page.screenshot({ path: `${shots}/2-empty.png` });
+
+  const box = page.getByLabel("Message");
+  const ask = async (text) => {
+    await box.fill(text);
+    await box.press("Enter");
+    await page.getByRole("button", { name: "Stop answering" }).waitFor({ timeout: 10000 }).catch(() => {});
+    await page.getByRole("button", { name: "Send" }).waitFor({ timeout: 120000 });
+  };
+  const lastAnswer = () => page.locator(".msg--assistant").last().innerText();
+
+  const t0 = Date.now();
+  await ask("My favourite colour is teal. Reply with just: noted");
+  console.log(`first answer in ${Date.now() - t0} ms: ${JSON.stringify((await lastAnswer()).slice(0, 60))}`);
+  check(/\/c\/[\w-]+$/.test(page.url()), "a new chat gets its own address");
+  const row = page.locator(".row").first();
+  await page.waitForTimeout(1500);
+  const title = await row.innerText();
+  console.log(`title in the sidebar: ${JSON.stringify(title)}`);
+  check(title.length > 0 && title !== "New chat", "the chat shows in the sidebar with a title");
+
+  await ask("What is my favourite colour? One word.");
+  check(/teal/i.test(await lastAnswer()), "the model sees the earlier messages");
+  await page.screenshot({ path: `${shots}/3-chat.png` });
+
+  await page.getByRole("button", { name: "Think" }).click();
+  await ask("What is 23 * 19? Answer with the number.");
+  const thought = await page.locator(".msg--assistant").last().locator(".reasoning").count();
+  check(/437/.test(await lastAnswer()), "Think: the answer is right");
+  console.log(`  thoughts shown: ${thought > 0}`);
+  await page.getByRole("button", { name: "Think" }).click();
+
+  await ask("Write a short Python function that adds two numbers, in a code block.");
+  check((await page.locator(".codeblock").count()) > 0, "code comes back as a code block with a copy button");
+  await page.screenshot({ path: `${shots}/4-code.png` });
+
+  const chatUrl = page.url();
+  await page.reload();
+  await page.locator(".msg--assistant").first().waitFor();
+  check((await page.locator(".msg").count()) === 8, "after a reload the whole chat is still there (8 messages)");
+
+  await page.getByRole("button", { name: "New chat" }).first().click();
+  await page.getByRole("heading", { name: "What can I help with?" }).waitFor();
+  check(new URL(page.url()).pathname === "/", "New chat clears the screen");
+
+  await box.fill("Count from 1 to 300, one number per line, no other text.");
+  await box.press("Enter");
+  await page.locator(".msg--assistant .md").last().waitFor({ timeout: 60000 });
+  await page.waitForTimeout(800);
+  await page.getByRole("button", { name: "Stop answering" }).click();
+  await page.getByText("Stopped.").waitFor({ timeout: 10000 });
+  check(true, "Stop ends an answer part-way and says so");
+  await page.screenshot({ path: `${shots}/5-stopped.png` });
+
+  await page.goto(chatUrl);
+  await page.locator(".msg--assistant").first().waitFor();
+  check((await page.locator(".row").count()) === 2, "both chats are in the sidebar");
+  const first = page.locator(".row--on");
+  await first.hover();
+  await first.locator(".row-more").click();
+  await page.getByRole("menuitem", { name: "Rename" }).click();
+  await page.getByLabel("Chat title").fill("Renamed by the test");
+  await page.getByLabel("Chat title").press("Enter");
+  await page.reload();
+  check((await page.locator(".row--on").innerText()) === "Renamed by the test", "rename sticks after a reload");
+
+  page.once("dialog", (d) => d.accept());
+  await page.locator(".row--on").hover();
+  await page.locator(".row--on .row-more").click();
+  await page.getByRole("menuitem", { name: "Delete" }).click();
+  await page.getByRole("heading", { name: "What can I help with?" }).waitFor();
+  check((await page.locator(".row").count()) === 1, "delete removes the chat");
+
+  const res = await page.request.get(chatUrl.replace("/c/", "/api/conversations/"));
+  check(res.status() === 404, "a deleted chat is gone on the server too");
+
+  // A second browser for the same user must reuse the key, not make another.
+  const ctx2 = await browser.newContext();
+  const page2 = await ctx2.newPage();
+  await setupClerkTestingToken({ page: page2 });
+  await page2.goto(app);
+  await clerk.signIn({ page: page2, emailAddress: email });
+  await page2.goto(app);
+  await page2.getByRole("heading", { name: "What can I help with?" }).waitFor({ timeout: 30000 });
+  check((await liveKeys(user.id)).length === 1, "signing in again reuses the key (still one)");
+  await ctx2.close();
+
+  const phone = await browser.newContext({ ...devices["iPhone 15"] });
+  const pp = await phone.newPage();
+  await setupClerkTestingToken({ page: pp });
+  await pp.goto(app);
+  await clerk.signIn({ page: pp, emailAddress: email });
+  await pp.goto(app);
+  await pp.getByRole("heading", { name: "What can I help with?" }).waitFor({ timeout: 30000 });
+  await pp.screenshot({ path: `${shots}/6-phone.png` });
+  await pp.getByRole("button", { name: "Open sidebar" }).click();
+  await pp.waitForTimeout(400);
+  await pp.screenshot({ path: `${shots}/7-phone-sidebar.png` });
+  await phone.close();
+
+  check(errors.length === 0, `no errors in the page${errors.length ? ": " + errors.join(" | ") : ""}`);
+} finally {
+  await browser?.close();
+  for (const k of await liveKeys(user.id)) await bapi.apiKeys.revoke({ apiKeyId: k.id, revocationReason: "xo-chat e2e cleanup" });
+  await bapi.users.deleteUser(user.id);
+  console.log("throwaway user's keys revoked and user deleted");
+}
