@@ -20,6 +20,12 @@ much of your plan you have used.
   tokens by model for the last 24 hours and 30 days. `GET /api/usage` reads the gateway's
   `/v1/usage` with the user's key. The limit counts tokens in and out over a rolling 24 hours, across
   all the user's keys. The card refreshes when an answer ends and when the window gets focus.
+- **Tools.** Models that can call tools get the tools in `src/lib/tools/`: for now a clock
+  (`get_current_time`, in the browser's time zone) and a calculator (`calculate`, its own parser, no
+  `eval`). When the model calls one, the server runs it, sends the result back and asks again, for
+  at most 6 rounds; the calls show in the answer as rows that open to their input and result, and
+  are saved with it (the `steps` column) and sent back as history on later turns. Each request with
+  tools costs about 300 more prompt tokens, for the tools' descriptions.
 - **Limits** are the user's plan at the gateway (free: 20 requests a minute, 2 at once, 200,000
   tokens a day); the gateway's refusal is shown under the message, with **Try again**.
 
@@ -41,6 +47,29 @@ npm run dev                    # http://localhost:3000
 | `INFERENCE_BASE_URL` | the gateway, ending in `/v1` |
 | `INFERENCE_MODEL` | optional: the model new chats start with (default: the first the gateway lists) |
 | `DATA_DIR` | where the SQLite file goes (default `./data`; `/data` in the image) |
+| `TOOL_MODELS` | optional: models that get tools, comma-separated (default `qwen4-35b-a3b,devstral-small-2-24b,glm-4.7-flash`, the ones whose vLLM has `--enable-auto-tool-choice`). A model that refuses tools anyway is asked again without them. |
+
+## Add a tool
+
+Add one object to the `tools` list in `src/lib/tools/index.ts`:
+
+```ts
+{
+  name: "get_weather",                              // what the model calls
+  description: "Current weather for a city.",       // for the model: what it does, when to use it (keep it short)
+  params: { city: { type: "string", description: "e.g. Amsterdam", required: true } },
+  label: (a) => `Checked the weather in ${a.city}`, // for the person, shown on the call's row
+  run: async (a, ctx) => {                          // returns text for the model; throw to report a failure
+    const res = await fetch(`https://…?q=${encodeURIComponent(String(a.city))}`, { signal: ctx.signal });
+    return await res.text();
+  },
+}
+```
+
+The server checks the inputs against `params` before `run`, gives each call 20 seconds and cuts a
+result at 16,000 characters. Text a tool brings back (a web page, say) can try to instruct the model,
+so tools here only read; one that changes something for the user should wait for them to confirm
+it. A tool that fetches URLs must refuse private and internal addresses.
 
 ## Deploy on Launchpad
 

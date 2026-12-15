@@ -1,9 +1,10 @@
 "use client";
 import { UserButton } from "@clerk/nextjs";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Conversation, ConversationRow, MessageRow } from "@/lib/db";
+import type { Conversation, ConversationRow, MessageRow, Step, ToolCallRecord } from "@/lib/db";
 import type { Usage } from "@/lib/inference";
 import {
+  AlertIcon,
   ArrowDownIcon,
   ChevronDownIcon,
   CloseIcon,
@@ -20,17 +21,21 @@ import {
   QuirqMark,
   QuirqWordmark,
   StopIcon,
+  ToolIcon,
 } from "./Icons";
 import { CopyButton, Markdown } from "./Markdown";
 import { UsageCard, UsagePanel } from "./Usage";
 
 type UiStatus = MessageRow["status"] | "streaming";
+type UiCall = ToolCallRecord & { running?: boolean };
+type UiStep = Omit<Step, "calls"> & { calls: UiCall[] };
 type UiMessage = {
   key: string;
   id?: number;
   role: MessageRow["role"];
   content: string;
   reasoning: string;
+  steps: UiStep[];
   status: UiStatus;
   error?: string;
 };
@@ -51,6 +56,12 @@ const SUGGESTIONS = [
 let seq = 0;
 const nextKey = () => `m${Date.now().toString(36)}${(seq++).toString(36)}`;
 const toUi = (m: MessageRow): UiMessage => ({ key: `db${m.id}`, ...m });
+/** Calls still running when an answer ends didn't finish. */
+const settle = (steps: UiStep[]): UiStep[] =>
+  steps.map((st) => ({
+    ...st,
+    calls: st.calls.map((c) => (c.running ? { ...c, running: false, ok: false, result: c.result || "Stopped before this finished." } : c)),
+  }));
 
 function readStored(name: string): string | null {
   try {
@@ -83,6 +94,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
   const [streaming, setStreaming] = useState(false);
   const [loading, setLoading] = useState(false);
   const [models, setModels] = useState<string[]>([]);
+  const [toolModels, setToolModels] = useState<string[]>([]);
   const [model, setModel] = useState<string>(initial?.model ?? "");
   const [think, setThink] = useState(false);
   const [input, setInput] = useState("");
@@ -109,10 +121,11 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
     let live = true;
     fetch("/api/models")
       .then((r) => r.json())
-      .then((body: { models?: string[]; default?: string | null; error?: string }) => {
+      .then((body: { models?: string[]; default?: string | null; tools?: string[]; error?: string }) => {
         if (!live) return;
         const list = body.models ?? [];
         setModels(list);
+        setToolModels(body.tools ?? []);
         if (body.error && !list.length) setBanner((b) => b ?? `Models: ${body.error}`);
         setModel((current) => {
           if (current && list.includes(current)) return current;
@@ -205,7 +218,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
       const res = await fetch("/api/chat", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ...body, model, think }),
+        body: JSON.stringify({ ...body, model, think, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }),
         signal: controller.signal,
       });
       if (!res.ok || !res.body) {
@@ -239,6 +252,30 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
             case "text":
               patchLast((m) => ({ ...m, content: m.content + ev.text }));
               break;
+            case "tool_call":
+              // The first call of a round: what the model wrote so far belongs to that round.
+              patchLast((m) => {
+                const steps = m.steps.slice();
+                let content = m.content;
+                if (steps.length <= ev.round) {
+                  steps.push({ text: content, calls: [] });
+                  content = "";
+                }
+                const last = steps[steps.length - 1];
+                const call: UiCall = { id: ev.id, name: ev.name, args: ev.args, label: ev.label, ok: false, result: "", running: true };
+                steps[steps.length - 1] = { ...last, calls: [...last.calls, call] };
+                return { ...m, steps, content };
+              });
+              break;
+            case "tool_result":
+              patchLast((m) => ({
+                ...m,
+                steps: m.steps.map((st) => ({
+                  ...st,
+                  calls: st.calls.map((c) => (c.id === ev.id ? { ...c, ok: ev.ok, result: ev.result, running: false } : c)),
+                })),
+              }));
+              break;
             case "done":
               patchLast((m) => ({ ...m, id: ev.messageId, status: ev.status }));
               break;
@@ -251,10 +288,10 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
           }
         }
       }
-      patchLast((m) => (m.status === "streaming" ? { ...m, status: "done" } : m));
+      patchLast((m) => (m.status === "streaming" ? { ...m, status: "done", steps: settle(m.steps) } : { ...m, steps: settle(m.steps) }));
     } catch (e) {
-      if (controller.signal.aborted) patchLast((m) => ({ ...m, status: "stopped" }));
-      else patchLast((m) => ({ ...m, status: "error", error: (e as Error).message }));
+      if (controller.signal.aborted) patchLast((m) => ({ ...m, status: "stopped", steps: settle(m.steps) }));
+      else patchLast((m) => ({ ...m, status: "error", error: (e as Error).message, steps: settle(m.steps) }));
     } finally {
       if (abortRef.current === controller) abortRef.current = null;
       setStreaming(false);
@@ -268,8 +305,8 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
     setInput("");
     setMessages((list) => [
       ...list,
-      { key: nextKey(), role: "user", content, reasoning: "", status: "done" },
-      { key: nextKey(), role: "assistant", content: "", reasoning: "", status: "streaming" },
+      { key: nextKey(), role: "user", content, reasoning: "", steps: [], status: "done" },
+      { key: nextKey(), role: "assistant", content: "", reasoning: "", steps: [], status: "streaming" },
     ]);
     void run({ conversationId: activeId ?? undefined, content });
   }
@@ -279,7 +316,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
     setMessages((list) => {
       let end = list.length;
       while (end > 0 && list[end - 1].role === "assistant") end--;
-      return [...list.slice(0, end), { key: nextKey(), role: "assistant", content: "", reasoning: "", status: "streaming" }];
+      return [...list.slice(0, end), { key: nextKey(), role: "assistant", content: "", reasoning: "", steps: [], status: "streaming" }];
     });
     void run({ conversationId: activeId, regenerate: true });
   }
@@ -436,7 +473,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
               <SidebarIcon />
             </span>
           </button>
-          <ModelPicker models={models} model={model} onPick={(m) => (setModel(m), store("model", m))} />
+          <ModelPicker models={models} toolModels={toolModels} model={model} onPick={(m) => (setModel(m), store("model", m))} />
           <button className="icon-btn bar-new" type="button" onClick={() => void open(null)} aria-label="New chat" title="New chat">
             <NewChatIcon />
           </button>
@@ -533,7 +570,14 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
                 <LightbulbIcon size={16} />
                 <span>Think</span>
               </button>
-              <span className="composer-model">{model}</span>
+              <span className="composer-model">
+                {model}
+                {toolModels.includes(model) && (
+                  <span className="composer-tools" title="This model can use tools: a clock and a calculator">
+                    <ToolIcon size={13} />
+                  </span>
+                )}
+              </span>
               {streaming ? (
                 <button type="button" className="send send--stop" onClick={stop} aria-label="Stop answering" title="Stop (Esc)">
                   <StopIcon size={18} />
@@ -554,7 +598,9 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
 }
 
 function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: boolean; busy: boolean; onRetry: () => void }) {
-  const thinking = m.status === "streaming" && !m.content;
+  const live = m.status === "streaming";
+  const running = m.steps.some((st) => st.calls.some((c) => c.running));
+  const waiting = live && !m.content && !running && (m.steps.length > 0 || !m.reasoning);
   return (
     <div className="msg msg--assistant">
       <div className="avatar" aria-hidden="true">
@@ -562,12 +608,20 @@ function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: bool
       </div>
       <div className="msg-body">
         {m.reasoning && (
-          <details className="reasoning" open={m.status === "streaming" && !m.content}>
-            <summary>{m.status === "streaming" && !m.content ? "Thinking…" : "Thoughts"}</summary>
+          <details className="reasoning" open={live && !m.content && !m.steps.length}>
+            <summary>{live && !m.content ? "Thinking…" : "Thoughts"}</summary>
             <div className="reasoning-text">{m.reasoning}</div>
           </details>
         )}
-        {m.content ? <Markdown text={m.content} /> : thinking && !m.reasoning ? <Dots /> : null}
+        {m.steps.map((st, i) => (
+          <div className="step" key={i}>
+            {st.text && <Markdown text={st.text} />}
+            {st.calls.map((c) => (
+              <ToolCallView key={c.id} c={c} />
+            ))}
+          </div>
+        ))}
+        {m.content ? <Markdown text={m.content} /> : waiting ? <Dots /> : null}
         {m.status === "streaming" && m.content && <span className="caret" aria-hidden="true" />}
         {m.status === "stopped" && <p className="note">Stopped.</p>}
         {m.status === "error" && (
@@ -595,6 +649,39 @@ function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: bool
   );
 }
 
+function ToolCallView({ c }: { c: UiCall }) {
+  const state = c.running ? "running" : c.ok ? "ok" : "failed";
+  return (
+    <details className={`tool tool--${state}`}>
+      <summary>
+        <span className="tool-icon">{c.running ? <span className="spinner" aria-label="Running" /> : c.ok ? <ToolIcon size={14} /> : <AlertIcon size={14} />}</span>
+        <span className="tool-label">{c.label}</span>
+        <ChevronDownIcon size={12} className="tool-chevron" />
+      </summary>
+      <div className="tool-body">
+        <div className="tool-part">
+          <span>Input</span>
+          <pre>{pretty(c.args)}</pre>
+        </div>
+        {!c.running && (
+          <div className="tool-part">
+            <span>{c.ok ? "Result" : "Didn't work"}</span>
+            <pre>{c.result}</pre>
+          </div>
+        )}
+      </div>
+    </details>
+  );
+}
+
+function pretty(args: string): string {
+  try {
+    return JSON.stringify(JSON.parse(args), null, 2);
+  } catch {
+    return args || "(none)";
+  }
+}
+
 function Dots() {
   return (
     <span className="dots" role="status" aria-label="Answering">
@@ -605,7 +692,17 @@ function Dots() {
   );
 }
 
-function ModelPicker({ models, model, onPick }: { models: string[]; model: string; onPick: (m: string) => void }) {
+function ModelPicker({
+  models,
+  toolModels,
+  model,
+  onPick,
+}: {
+  models: string[];
+  toolModels: string[];
+  model: string;
+  onPick: (m: string) => void;
+}) {
   const [openMenu, setOpenMenu] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -638,6 +735,11 @@ function ModelPicker({ models, model, onPick }: { models: string[]; model: strin
                 }}
               >
                 <span>{id}</span>
+                {toolModels.includes(id) && (
+                  <span className="tag" title="Can use tools">
+                    tools
+                  </span>
+                )}
                 {id === model && <span className="tick">✓</span>}
               </button>
             </li>

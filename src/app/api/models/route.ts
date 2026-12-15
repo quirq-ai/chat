@@ -1,6 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
 import { keyFor } from "@/lib/key";
-import { GatewayError, listModels } from "@/lib/inference";
+import { GatewayError, listModels, supportsTools } from "@/lib/inference";
 
 export async function GET() {
   const { userId } = await auth();
@@ -15,9 +15,9 @@ export async function GET() {
     }
     const preferred = process.env.INFERENCE_MODEL;
     const fallback = preferred && models.includes(preferred) ? preferred : models[0] ?? null;
-    return Response.json({ models, default: fallback });
+    return Response.json({ models, default: fallback, tools: models.filter(supportsTools) });
   } catch (e) {
     const message = e instanceof Error ? e.message : "Could not list the models.";
-    return Response.json({ error: message, models: [], default: null }, { status: 502 });
+    return Response.json({ error: message, models: [], default: null, tools: [] }, { status: 502 });
   }
 }

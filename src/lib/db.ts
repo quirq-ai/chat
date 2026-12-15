@@ -8,7 +8,19 @@ import { randomUUID } from "node:crypto";
 export type Role = "user" | "assistant";
 export type Status = "done" | "stopped" | "error";
 export type ConversationRow = { id: string; title: string; model: string | null; updatedAt: number };
-export type MessageRow = { id: number; role: Role; content: string; reasoning: string; model: string | null; status: Status };
+/** One tool call in an answer: what the model asked for and what it got back. */
+export type ToolCallRecord = { id: string; name: string; args: string; label: string; ok: boolean; result: string };
+/** One round of an answer that used tools: the words the model wrote first (often none), then its calls. */
+export type Step = { text: string; calls: ToolCallRecord[] };
+export type MessageRow = {
+  id: number;
+  role: Role;
+  content: string;
+  reasoning: string;
+  model: string | null;
+  status: Status;
+  steps: Step[];
+};
 export type Conversation = ConversationRow & { messages: MessageRow[] };
 
 const TITLE_MAX = 80;
@@ -46,6 +58,9 @@ function open(): DatabaseSync {
     );
     CREATE INDEX IF NOT EXISTS messages_by_conversation ON messages (conversation_id, id);
   `);
+  // Added with tool calling: the tool rounds of an answer, as JSON (Step[]).
+  const columns = d.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
+  if (!columns.some((c) => c.name === "steps")) d.exec("ALTER TABLE messages ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'");
   db = d;
   return d;
 }
@@ -69,10 +84,10 @@ export function getConversation(userId: string, id: string): Conversation | null
     .prepare("SELECT id, title, model, updated_at AS updatedAt FROM conversations WHERE id = ? AND user_id = ?")
     .get(id, userId) as ConversationRow | undefined;
   if (!conv) return null;
-  const messages = plain<MessageRow>(
-    d.prepare("SELECT id, role, content, reasoning, model, status FROM messages WHERE conversation_id = ? ORDER BY id").all(id),
+  const rows = plain<Omit<MessageRow, "steps"> & { steps: string }>(
+    d.prepare("SELECT id, role, content, reasoning, model, status, steps FROM messages WHERE conversation_id = ? ORDER BY id").all(id),
   );
-  return { ...conv, messages };
+  return { ...conv, messages: rows.map((m) => ({ ...m, steps: parseSteps(m.steps) })) };
 }
 
 export function createConversation(userId: string, title: string, model: string | null): string {
@@ -97,13 +112,15 @@ export function deleteConversation(userId: string, id: string): boolean {
 /** Adds a message to a conversation the caller has already checked belongs to the user. */
 export function addMessage(
   conversationId: string,
-  m: { role: Role; content: string; reasoning?: string; model?: string | null; status?: Status },
+  m: { role: Role; content: string; reasoning?: string; model?: string | null; status?: Status; steps?: Step[] },
 ): number {
   const d = open();
   const now = Date.now();
   const r = d
-    .prepare("INSERT INTO messages (conversation_id, role, content, reasoning, model, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(conversationId, m.role, m.content, m.reasoning ?? "", m.model ?? null, m.status ?? "done", now);
+    .prepare(
+      "INSERT INTO messages (conversation_id, role, content, reasoning, model, status, steps, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .run(conversationId, m.role, m.content, m.reasoning ?? "", m.model ?? null, m.status ?? "done", JSON.stringify(m.steps ?? []), now);
   d.prepare("UPDATE conversations SET updated_at = ?, model = COALESCE(?, model) WHERE id = ?").run(now, m.model ?? null, conversationId);
   return Number(r.lastInsertRowid);
 }
@@ -116,4 +133,13 @@ export function dropTrailingAnswers(conversationId: string): void {
        AND id > COALESCE((SELECT MAX(id) FROM messages WHERE conversation_id = ? AND role = 'user'), 0)`,
     )
     .run(conversationId, conversationId);
+}
+
+function parseSteps(raw: string): Step[] {
+  try {
+    const v = JSON.parse(raw);
+    return Array.isArray(v) ? v : [];
+  } catch {
+    return [];
+  }
 }

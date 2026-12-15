@@ -1,6 +1,6 @@
 // End-to-end check against the real Clerk instance and the real inference gateway.
-// Makes a throwaway user, signs in as it, chats, and checks keys, history, rename, delete and stop;
-// then revokes the user's keys and deletes the user.
+// Makes a throwaway user, signs in as it, chats, and checks keys, usage, history, rename, delete, stop
+// and tool calls; then revokes the user's keys and deletes the user.
 // Run:  node --env-file=.env.local e2e/flow.mjs <app url> <screenshot dir>
 import { createClerkClient } from "@clerk/backend";
 import { clerk, clerkSetup, setupClerkTestingToken } from "@clerk/testing/playwright";
@@ -25,7 +25,8 @@ let browser;
 try {
   browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
   await clerkSetup();
-  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2 });
+  const zone = "Europe/Amsterdam"; // the browser's time zone, which the clock tool uses by default
+  const ctx = await browser.newContext({ viewport: { width: 1360, height: 860 }, deviceScaleFactor: 2, timezoneId: zone });
   const page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
@@ -135,6 +136,32 @@ try {
 
   const res = await page.request.get(chatUrl.replace("/c/", "/api/conversations/"));
   check(res.status() === 404, "a deleted chat is gone on the server too");
+
+  // Tools: the model calls the calculator and the clock, the calls show in the answer and are kept.
+  await page.getByRole("button", { name: "New chat" }).first().click();
+  await page.getByRole("heading", { name: "What can I help with?" }).waitFor();
+  check((await page.locator(".composer-tools").count()) === 1, "the composer shows that the model can use tools");
+  await ask("Use the calculator: what is 98765 * 4321 - 12345? Reply with just the number.");
+  const answer = page.locator(".msg--assistant").last();
+  const calls = answer.locator(".tool");
+  const callText = (await calls.count()) ? await calls.first().innerText() : "";
+  console.log(`  tool call: ${JSON.stringify(callText)}`);
+  check(/^Calculated /.test(callText), "the model called the calculator, and the call shows in the answer");
+  check(/426,?751,?220/.test(await answer.locator(".md").last().innerText()), "the answer uses the calculator's result (426751220)");
+  await calls.first().locator("summary").click();
+  check(/= 426751220/.test(await calls.first().locator(".tool-body").innerText()), "a call opens to show what went in and what came back");
+  await page.screenshot({ path: `${shots}/8-tools.png` });
+
+  const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone: zone }).format(new Date());
+  await ask("What day of the week is it today where I am? Answer with just the day.");
+  const clock = page.locator(".msg--assistant").last();
+  check((await clock.locator(".tool").count()) > 0 && /^Checked the time/.test(await clock.locator(".tool").first().innerText()), "the model checked the clock");
+  check(new RegExp(weekday, "i").test(await clock.locator(".md").last().innerText()), `the answer has today's day in the browser's time zone (${weekday})`);
+  check((await page.locator(".note--error").count()) === 0, "a follow-up after a tool turn works (the calls are sent back as history)");
+
+  await page.reload();
+  await page.locator(".msg--assistant").first().waitFor();
+  check((await page.locator(".tool").count()) >= 2, "after a reload the tool calls are still shown");
 
   // A second browser for the same user must reuse the key, not make another.
   const ctx2 = await browser.newContext();

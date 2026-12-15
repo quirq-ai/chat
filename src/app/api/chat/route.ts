@@ -1,7 +1,14 @@
 // POST /api/chat: ask the model and stream its answer back as NDJSON events, one JSON object a line:
 //   start {conversationId, title, created}   reasoning {text}   text {text}
+//   tool_call {round, id, name, args, label}   tool_result {id, ok, result}
 //   done {messageId, status}   title {title}   error {message}
 // The question is saved first; the answer is saved when it ends, also when it was stopped part-way.
+//
+// Tools: for models that can call tools, the request carries the tools in lib/tools. When the model
+// calls some, the server runs them, adds the calls and results to the conversation and asks again,
+// until the model answers in words (at most MAX_ROUNDS rounds of calls). Text the model writes in a
+// round before its calls goes with that round (a "step"); `text` events after a tool_call of a new
+// round belong to the next round.
 import { auth } from "@clerk/nextjs/server";
 import {
   addMessage,
@@ -9,16 +16,29 @@ import {
   createConversation,
   dropTrailingAnswers,
   getConversation,
+  type MessageRow,
   renameConversation,
   type Status,
+  type Step,
+  type ToolCallRecord,
 } from "@/lib/db";
 import { keyFor } from "@/lib/key";
-import { type ChatMessage, errorOf, gatewayFetch, listModels, titleFor } from "@/lib/inference";
+import { type ChatMessage, errorOf, gatewayFetch, listModels, markNoTools, supportsTools, titleFor } from "@/lib/inference";
+import { labelFor, runTool, toolSpecs, validZone } from "@/lib/tools";
 
 const MAX_QUESTION = 100_000;
 const MAX_HISTORY = 400_000; // characters of earlier turns sent along; the oldest are left out past it
+const MAX_ROUNDS = 6; // rounds of tool calls in one answer; after them the model must answer in words
+const MAX_CALLS = 8; // calls run in one round
 
-type Body = { conversationId?: string; content?: string; model?: string; think?: boolean; regenerate?: boolean };
+type Body = {
+  conversationId?: string;
+  content?: string;
+  model?: string;
+  think?: boolean;
+  regenerate?: boolean;
+  timeZone?: string;
+};
 
 export async function POST(req: Request) {
   const { userId } = await auth();
@@ -28,6 +48,7 @@ export async function POST(req: Request) {
   const question = typeof body.content === "string" ? body.content.trim() : "";
   if (!body.regenerate && !question) return Response.json({ error: "Write a message first." }, { status: 400 });
   if (question.length > MAX_QUESTION) return Response.json({ error: "That message is too long." }, { status: 413 });
+  const timeZone = typeof body.timeZone === "string" && validZone(body.timeZone) ? body.timeZone : "UTC";
 
   let key: string;
   let model: string;
@@ -51,18 +72,12 @@ export async function POST(req: Request) {
   else addMessage(conversationId, { role: "user", content: question });
 
   const conv = getConversation(userId, conversationId)!;
-  const history = trimHistory(conv.messages.filter((m) => m.content).map((m) => ({ role: m.role, content: m.content })));
-  if (history.at(-1)?.role !== "user") return Response.json({ error: "Nothing to answer." }, { status: 400 });
+  let tools = supportsTools(model);
+  let messages = historyOf(conv.messages, tools);
+  if (messages.at(-1)?.role !== "user") return Response.json({ error: "Nothing to answer." }, { status: 400 });
   const firstQuestion = conv.messages.find((m) => m.role === "user")?.content ?? question;
 
   const upstream = new AbortController();
-  const payload = JSON.stringify({
-    model,
-    messages: history,
-    stream: true,
-    stream_options: { include_usage: true },
-    ...(body.think ? {} : { reasoning_effort: "none" }),
-  });
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -81,22 +96,87 @@ export async function POST(req: Request) {
       let content = "";
       let reasoning = "";
       let status: Status = "done";
+      const steps: Step[] = [];
       try {
-        let res = await gatewayFetch(key, "/chat/completions", { method: "POST", body: payload, signal: upstream.signal });
-        if (res.status === 401) {
-          key = await keyFor(userId, true); // the key was revoked elsewhere: find or make another, once
-          res = await gatewayFetch(key, "/chat/completions", { method: "POST", body: payload, signal: upstream.signal });
-        }
-        if (!res.ok || !res.body) throw await errorOf(res);
-        for await (const delta of deltas(res.body)) {
-          if (delta.reasoning) {
-            reasoning += delta.reasoning;
-            send({ type: "reasoning", text: delta.reasoning });
+        for (let round = 0; ; round++) {
+          const withTools = tools && round < MAX_ROUNDS;
+          const payload = JSON.stringify({
+            model,
+            messages,
+            stream: true,
+            stream_options: { include_usage: true },
+            ...(body.think ? {} : { reasoning_effort: "none" }),
+            ...(withTools ? { tools: toolSpecs() } : {}),
+          });
+          const post = () => gatewayFetch(key, "/chat/completions", { method: "POST", body: payload, signal: upstream.signal });
+          let res = await post();
+          if (res.status === 401) {
+            key = await keyFor(userId, true); // the key was revoked elsewhere: find or make another, once
+            res = await post();
           }
-          if (delta.content) {
-            content += delta.content;
-            send({ type: "text", text: delta.content });
+          if (!res.ok || !res.body) {
+            const err = await errorOf(res);
+            if (res.status === 400 && withTools && round === 0 && /tool/i.test(err.message)) {
+              // This model's server has tool calling off after all: answer without tools.
+              markNoTools(model);
+              tools = false;
+              messages = historyOf(conv.messages, false);
+              round--;
+              continue;
+            }
+            throw err;
           }
+
+          let text = "";
+          let thoughtThisRound = false;
+          const calls: { id: string; name: string; args: string }[] = [];
+          for await (const delta of deltas(res.body)) {
+            if (delta.reasoning) {
+              const piece = reasoning && !thoughtThisRound ? `\n\n${delta.reasoning}` : delta.reasoning;
+              thoughtThisRound = true;
+              reasoning += piece;
+              send({ type: "reasoning", text: piece });
+            }
+            if (delta.content) {
+              text += delta.content;
+              send({ type: "text", text: delta.content });
+            }
+            for (const tc of delta.toolCalls ?? []) {
+              const c = (calls[tc.index] ??= { id: "", name: "", args: "" });
+              if (tc.id) c.id = tc.id;
+              if (tc.name) c.name = !c.name || c.name === tc.name ? tc.name : c.name + tc.name; // sent once, or in pieces
+              if (tc.arguments) c.args += tc.arguments;
+            }
+          }
+
+          const asked = calls.filter(Boolean);
+          if (!withTools || asked.length === 0) {
+            content = text;
+            break;
+          }
+
+          // A round of tool calls: run them, then ask again with the results.
+          const step: Step = { text, calls: [] };
+          steps.push(step);
+          asked.forEach((c, i) => (c.id ||= `call_${round}_${i}`));
+          messages.push({
+            role: "assistant",
+            content: text || null,
+            tool_calls: asked.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args } })),
+          });
+          for (const [i, c] of asked.entries()) {
+            const record: ToolCallRecord = { ...c, label: labelFor(c.name, c.args), ok: false, result: "Stopped before this ran." };
+            step.calls.push(record);
+            send({ type: "tool_call", round, id: c.id, name: c.name, args: c.args, label: record.label });
+            if (i >= MAX_CALLS) {
+              record.result = `Not run: at most ${MAX_CALLS} calls at a time. Call it again in the next round if you still need it.`;
+            } else if (!upstream.signal.aborted) {
+              Object.assign(record, await runTool(c.name, c.args, { timeZone, signal: upstream.signal }));
+            }
+            send({ type: "tool_result", id: c.id, ok: record.ok, result: record.result });
+            messages.push({ role: "tool", tool_call_id: c.id, content: record.result });
+          }
+          if (upstream.signal.aborted) throw new Error("stopped");
         }
       } catch (e) {
         if (upstream.signal.aborted) status = "stopped";
@@ -106,8 +186,8 @@ export async function POST(req: Request) {
         }
       }
 
-      if (content || reasoning || status === "stopped") {
-        const messageId = addMessage(conversationId, { role: "assistant", content, reasoning, model, status });
+      if (content || reasoning || steps.length || status === "stopped") {
+        const messageId = addMessage(conversationId, { role: "assistant", content, reasoning, model, status, steps });
         send({ type: "done", messageId, status });
       }
       if (created && (status === "done" || (status === "stopped" && content))) {
@@ -135,18 +215,46 @@ async function defaultModel(key: string): Promise<string> {
   return model;
 }
 
-function trimHistory(messages: ChatMessage[]): ChatMessage[] {
+/**
+ * The conversation as chat messages: each answer with its tool calls and results (when the model can
+ * take tools). The newest turns are kept first under the size limit; an older turn is left out whole.
+ * Answers with no words (stopped before any) are left out.
+ */
+function historyOf(rows: MessageRow[], withTools: boolean): ChatMessage[] {
+  const turns: ChatMessage[][] = rows
+    .filter((m) => m.content)
+    .map((m) => {
+      if (m.role === "user") return [{ role: "user", content: m.content }];
+      const out: ChatMessage[] = [];
+      if (withTools) {
+        for (const s of m.steps) {
+          if (!s.calls.length) continue;
+          out.push({
+            role: "assistant",
+            content: s.text || null,
+            tool_calls: s.calls.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args } })),
+          });
+          for (const c of s.calls) out.push({ role: "tool", tool_call_id: c.id, content: c.result });
+        }
+      }
+      out.push({ role: "assistant", content: m.content });
+      return out;
+    });
   let total = 0;
-  let start = messages.length;
-  while (start > 0 && total + messages[start - 1].content.length <= MAX_HISTORY) {
-    total += messages[start - 1].content.length;
+  let start = turns.length;
+  while (start > 0) {
+    const size = JSON.stringify(turns[start - 1]).length;
+    if (total + size > MAX_HISTORY) break;
+    total += size;
     start--;
   }
-  return messages.slice(Math.min(start, messages.length - 1));
+  return turns.slice(Math.min(start, turns.length - 1)).flat();
 }
 
-/** The text and reasoning pieces of an OpenAI-style server-sent event stream. */
-async function* deltas(body: ReadableStream<Uint8Array>): AsyncGenerator<{ content?: string; reasoning?: string }> {
+type Delta = { content?: string; reasoning?: string; toolCalls?: { index: number; id?: string; name?: string; arguments?: string }[] };
+
+/** The text, reasoning and tool-call pieces of an OpenAI-style server-sent event stream. */
+async function* deltas(body: ReadableStream<Uint8Array>): AsyncGenerator<Delta> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
@@ -172,9 +280,20 @@ async function* deltas(body: ReadableStream<Uint8Array>): AsyncGenerator<{ conte
         const d = chunk?.choices?.[0]?.delta;
         if (!d) continue;
         const reasoning = d.reasoning ?? d.reasoning_content;
-        if (typeof reasoning === "string" || typeof d.content === "string") {
-          yield { reasoning: typeof reasoning === "string" ? reasoning : undefined, content: typeof d.content === "string" ? d.content : undefined };
+        const out: Delta = {};
+        if (typeof reasoning === "string" && reasoning) out.reasoning = reasoning;
+        if (typeof d.content === "string" && d.content) out.content = d.content;
+        if (Array.isArray(d.tool_calls)) {
+          out.toolCalls = d.tool_calls
+            .filter((tc: { index?: unknown }) => typeof tc?.index === "number")
+            .map((tc: { index: number; id?: string; function?: { name?: string; arguments?: string } }) => ({
+              index: tc.index,
+              id: typeof tc.id === "string" ? tc.id : undefined,
+              name: typeof tc.function?.name === "string" ? tc.function.name : undefined,
+              arguments: typeof tc.function?.arguments === "string" ? tc.function.arguments : undefined,
+            }));
         }
+        if (out.reasoning || out.content || out.toolCalls?.length) yield out;
       }
     }
   } finally {

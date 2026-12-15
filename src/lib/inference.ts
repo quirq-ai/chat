@@ -2,7 +2,32 @@
 export const BASE_URL = (process.env.INFERENCE_BASE_URL || "").replace(/\/+$/, "");
 export const configured = () => Boolean(BASE_URL && process.env.CLERK_SECRET_KEY && process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
 
-export type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
+export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+export type ChatMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+// Models whose server has tool calling switched on (vLLM's --enable-auto-tool-choice with a parser).
+// Others refuse a request that carries tools, so the app sends tools only to these.
+const TOOL_MODELS = new Set(
+  (process.env.TOOL_MODELS ?? "qwen4-35b-a3b,devstral-small-2-24b,glm-4.7-flash")
+    .split(",")
+    .map((m) => m.trim())
+    .filter(Boolean),
+);
+const refusedTools = new Map<string, number>(); // models that refused tools anyway, and when
+
+export function supportsTools(model: string): boolean {
+  const at = refusedTools.get(model);
+  if (at && Date.now() - at < 10 * 60_000) return false;
+  return TOOL_MODELS.has(model);
+}
+
+/** Remember that a model refused tools, so the next requests go without them for a while. */
+export function markNoTools(model: string): void {
+  refusedTools.set(model, Date.now());
+}
 
 export class GatewayError extends Error {
   constructor(public status: number, message: string) {

@@ -37,6 +37,12 @@ export const LightbulbIcon = (p: P) => (
   <Stroke {...p} at="6.5 3.5" d="M3 13.5 L8 13.5 M4 17 L7 17 M5.5 0 C7.868 0 9.969 1.515 10.718 3.761 C11.467 6.007 10.694 8.48 8.8 9.9 C8 10.5 7.5 11.4 7.5 12.3 L7.5 13.5 L3.5 13.5 L3.5 12.3 C3.5 11.4 3 10.5 2.2 9.9 C0.306 8.48 -0.466 6.007 0.283 3.761 C1.031 1.515 3.133 0 5.5 0 Z" />
 );
 
+// A wrench, for tool calls (Feather's "tool", MIT).
+export const ToolIcon = (p: P) => (
+  <Stroke {...p} at="0 0" d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
+);
+export const AlertIcon = (p: P) => <Stroke {...p} at="2.5 3" d="M9.5 0 L19 17 L0 17 Z M9.5 6.5 L9.5 10.5 M9.5 13.5 L9.5 13.6" />;
+
 export function MoreIcon({ size = 18, className }: P) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true" fill="currentColor">
