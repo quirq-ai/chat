@@ -257,7 +257,8 @@ try {
     check(!listed.includes("test-key-123") && !/access_token|refresh_token|code_verifier/.test(listed), "keys and tokens never reach the browser");
   }
 
-  // Switching a connector off in the composer.
+  // Switching a connector off in the composer (without --local the panel is still open from Linear).
+  await closePanel();
   await page.locator(".cmenu .chip").click();
   await page.getByRole("menuitemcheckbox", { name: /DeepWiki/ }).click();
   await page.waitForTimeout(800);
