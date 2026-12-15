@@ -1,0 +1,40 @@
+# SearXNG inside the quirq chat container: the web_search tool's search engine. It listens only on
+# 127.0.0.1, so nothing outside the container can reach it; there is no web page for people.
+# Everything not set here is SearXNG's own default.
+use_default_settings:
+  engines:
+    # Web search only. Of the rest, Google, Qwant, Mojeek and Startpage refused or showed a CAPTCHA to a
+    # server in testing; DuckDuckGo did too, but is kept in case the app's network gets on with it.
+    # SearXNG pauses an engine that keeps failing.
+    keep_only: [google cse, brave, bing, yahoo, duckduckgo, wikipedia]
+
+general:
+  instance_name: "quirq chat search"
+  contact_url: "https://github.com/quirq-ai/chat" # Wikipedia's API asks callers for one
+  enable_metrics: false
+
+search:
+  safe_search: 1 # moderate
+  autocomplete: ""
+  formats:
+    - json
+
+server:
+  bind_address: "127.0.0.1"
+  port: 8888
+  secret_key: "replaced at start" # docker-start.sh sets SEARXNG_SECRET, which overrides this
+  limiter: false # only the app calls it
+  public_instance: false
+  image_proxy: false
+
+outgoing:
+  request_timeout: 4.0
+  max_request_timeout: 8.0
+
+engines:
+  - name: brave
+    disabled: false
+  - name: bing
+    disabled: false
+  - name: yahoo
+    disabled: false

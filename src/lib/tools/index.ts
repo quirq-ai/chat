@@ -1,9 +1,11 @@
 // The tools the model may call. Only these run: the model names one and gives its inputs, the server
 // checks the inputs, runs it and sends the result back to the model, which then answers (or calls more).
 //
-// To add a tool, write one object of type Tool below. Tools here only read; a tool that changes
-// something for the user (sends, writes, deletes) must wait for the user to confirm it in the chat.
+// They run here, in the app's server; the model only asks for them. To add a tool, write one object of
+// type Tool below. Tools here only read; a tool that changes something for the user (sends, writes,
+// deletes) must wait for the user to confirm it in the chat.
 import { evaluate, formatNumber } from "./calculate";
+import { hostOf, readPage, webSearch } from "./web";
 
 export type ToolContext = { timeZone: string; signal: AbortSignal };
 
@@ -20,14 +22,14 @@ export type Tool = {
 };
 
 const MAX_RESULT = 16_000; // characters of a result sent back to the model
-const TIMEOUT_MS = 20_000;
+const TIMEOUT_MS = 30_000; // a search, or a page fetch (15 s) and reading it
 
 // The descriptions go with every request that carries tools (about one token per four characters),
 // so they are kept short.
 const tools: Tool[] = [
   {
     name: "get_current_time",
-    description: "Current date and time, in the user's time zone unless one is given. Use it whenever today's date or the time matters.",
+    description: "The exact current time and date: in the user's own time zone (known to the tool, so don't ask), or in the one given.",
     params: { timezone: { type: "string", description: 'IANA zone, e.g. "Asia/Tokyo"' } },
     label: (a) => (typeof a.timezone === "string" && a.timezone ? `Checked the time in ${a.timezone}` : "Checked the time"),
     run: (a, ctx) => {
@@ -58,6 +60,20 @@ const tools: Tool[] = [
       const expression = String(a.expression);
       return `${expression} = ${formatNumber(evaluate(expression))}`;
     },
+  },
+  {
+    name: "web_search",
+    description: "Search the web. Use it for recent events, current facts and anything you are unsure of. Cite pages you use as Markdown links.",
+    params: { query: { type: "string", description: "Search words", required: true } },
+    label: (a) => `Searched the web for \u201c${short(String(a.query ?? ""), 60)}\u201d`,
+    run: (a, ctx) => webSearch(String(a.query), ctx.signal),
+  },
+  {
+    name: "read_page",
+    description: "Read the main text of a web page, e.g. a search result, to answer from it.",
+    params: { url: { type: "string", description: "http(s) URL", required: true } },
+    label: (a) => `Read ${hostOf(a.url)}`,
+    run: (a, ctx) => readPage(String(a.url), ctx.signal),
   },
 ];
 

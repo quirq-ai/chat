@@ -73,7 +73,10 @@ export async function POST(req: Request) {
 
   const conv = getConversation(userId, conversationId)!;
   let tools = supportsTools(model);
-  let messages = historyOf(conv.messages, tools);
+  // The model doesn't know today's date: give it the user's, in a line (about 25 tokens).
+  const today = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
+  const context: ChatMessage = { role: "system", content: `Today is ${today} where the user is (time zone ${timeZone}).` };
+  let messages = [context, ...historyOf(conv.messages, tools)];
   if (messages.at(-1)?.role !== "user") return Response.json({ error: "Nothing to answer." }, { status: 400 });
   const firstQuestion = conv.messages.find((m) => m.role === "user")?.content ?? question;
 
@@ -120,7 +123,7 @@ export async function POST(req: Request) {
               // This model's server has tool calling off after all: answer without tools.
               markNoTools(model);
               tools = false;
-              messages = historyOf(conv.messages, false);
+              messages = [context, ...historyOf(conv.messages, false)];
               round--;
               continue;
             }

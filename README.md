@@ -20,12 +20,22 @@ much of your plan you have used.
   tokens by model for the last 24 hours and 30 days. `GET /api/usage` reads the gateway's
   `/v1/usage` with the user's key. The limit counts tokens in and out over a rolling 24 hours, across
   all the user's keys. The card refreshes when an answer ends and when the window gets focus.
-- **Tools.** Models that can call tools get the tools in `src/lib/tools/`: for now a clock
-  (`get_current_time`, in the browser's time zone) and a calculator (`calculate`, its own parser, no
-  `eval`). When the model calls one, the server runs it, sends the result back and asks again, for
-  at most 6 rounds; the calls show in the answer as rows that open to their input and result, and
-  are saved with it (the `steps` column) and sent back as history on later turns. Each request with
-  tools costs about 300 more prompt tokens, for the tools' descriptions.
+- **Tools.** Models that can call tools get the tools in `src/lib/tools/`:
+  - `web_search`: searches the web through SearXNG, which runs in the same container on
+    `127.0.0.1:8888` (no one outside the container can reach it). It returns the top 8 results with
+    their links, and the model is asked to cite what it uses.
+  - `read_page`: fetches a page and keeps its main text (Readability), up to 8,000 characters. It
+    only reaches the public internet: http(s) on ports 80 and 443, with every address checked when
+    the connection is made (also after each redirect), so it can't read the cluster, the cloud
+    metadata server or the tailnet (`src/lib/tools/fetch.ts`).
+  - `get_current_time` (in the browser's time zone) and `calculate` (its own parser, no `eval`).
+
+  When the model calls one, the app's server runs it, sends the result back and asks again, for at
+  most 6 rounds. The calls show in the answer as rows that open to their input and result; they are
+  saved with it (the `steps` column) and sent back as history on later turns. Each request also
+  carries a line with the user's date and time zone. The tools' descriptions cost about 480 prompt
+  tokens a message, and a web answer typically a few thousand more (results, a page, and each round
+  sending the conversation again).
 - **Limits** are the user's plan at the gateway (free: 20 requests a minute, 2 at once, 200,000
   tokens a day); the gateway's refusal is shown under the message, with **Try again**.
 
@@ -47,6 +57,7 @@ npm run dev                    # http://localhost:3000
 | `INFERENCE_BASE_URL` | the gateway, ending in `/v1` |
 | `INFERENCE_MODEL` | optional: the model new chats start with (default: the first the gateway lists) |
 | `DATA_DIR` | where the SQLite file goes (default `./data`; `/data` in the image) |
+| `SEARXNG_URL` | optional: a SearXNG to search with (default `http://127.0.0.1:8888`, the one in the image; setting it also stops the image from starting its own) |
 | `TOOL_MODELS` | optional: models that get tools, comma-separated (default `qwen4-35b-a3b,devstral-small-2-24b,glm-4.7-flash`, the ones whose vLLM has `--enable-auto-tool-choice`). A model that refuses tools anyway is asked again without them. |
 
 ## Add a tool
@@ -69,7 +80,7 @@ Add one object to the `tools` list in `src/lib/tools/index.ts`:
 The server checks the inputs against `params` before `run`, gives each call 20 seconds and cuts a
 result at 16,000 characters. Text a tool brings back (a web page, say) can try to instruct the model,
 so tools here only read; one that changes something for the user should wait for them to confirm
-it. A tool that fetches URLs must refuse private and internal addresses.
+it. A tool that fetches a URL the model chose must use `safeFetch` (in `fetch.ts`), never `fetch`.
 
 ## Deploy on Launchpad
 
@@ -86,14 +97,23 @@ printf '%s' "$PASSWORD" | docker login SERVER -u USERNAME --password-stdin
 docker push REPOSITORY:latest && docker logout SERVER    # a push deploys by itself
 ```
 
-The container fixes the disk's owner at start and runs as `node`.
+The container fixes the disk's owner at start and runs the app and SearXNG as `node`. SearXNG
+(AGPL-3.0) is built into the image at a fixed commit, checked by its checksum, and runs unmodified as
+its own process; `searxng/settings.yml` picks its engines (Google, Qwant, Mojeek and Startpage
+refused a server in testing, so they are off).
 
 ## End-to-end check
 
 `e2e/flow.mjs` makes a throwaway Clerk user, signs in as it and checks: one `quirq-chat` key made
 at sign-in and reused after, the quirq branding, usage (none at first, then counted after a chat,
 with used + left = the limit, and the usage panel), streaming, context, Think, code blocks, history
-after reload, new chat, stop, rename, delete, and the phone layout. Then it revokes the user's keys and deletes the user.
+after reload, new chat, stop, rename, delete, the tools (calculator, clock, a web search with a cited
+answer, reading a page, refusing an internal address), and the phone layout. Run it against the
+image to include web search, since SearXNG is in the image:
+
+```bash
+docker run --rm --network host -e PORT=3210 --env-file .env.local -e INFERENCE_BASE_URL=http://127.0.0.1:8080/v1 REPO:latest
+``` Then it revokes the user's keys and deletes the user.
 
 ```bash
 npm run build && npx next start -p 3210 &

@@ -153,11 +153,45 @@ try {
   await page.screenshot({ path: `${shots}/8-tools.png` });
 
   const weekday = new Intl.DateTimeFormat("en-GB", { weekday: "long", timeZone: zone }).format(new Date());
-  await ask("What day of the week is it today where I am? Answer with just the day.");
+  await ask("What day of the week is it today? Answer with just the day.");
+  check(new RegExp(weekday, "i").test(await page.locator(".msg--assistant").last().locator(".md").last().innerText()), `the model knows today's day in the browser's time zone (${weekday})`);
+  await ask("What time is it right now where I am? Answer with just the time.");
   const clock = page.locator(".msg--assistant").last();
-  check((await clock.locator(".tool").count()) > 0 && /^Checked the time/.test(await clock.locator(".tool").first().innerText()), "the model checked the clock");
-  check(new RegExp(weekday, "i").test(await clock.locator(".md").last().innerText()), `the answer has today's day in the browser's time zone (${weekday})`);
+  check((await clock.locator(".tool").filter({ hasText: /^Checked the time/ }).count()) > 0, "the model checked the clock");
+  const hour = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", hourCycle: "h23", timeZone: zone }).format(new Date());
+  check(/\d{1,2}[:.]\d{2}/.test(await clock.locator(".md").last().innerText()), `the answer has the time (around ${hour}:xx in ${zone})`);
   check((await page.locator(".note--error").count()) === 0, "a follow-up after a tool turn works (the calls are sent back as history)");
+
+  // The web: a search through SearXNG, and reading a page.
+  await ask("Search the web: what is SearXNG? Answer in one sentence and link your source.");
+  const searched = page.locator(".msg--assistant").last();
+  const searchRow = searched.locator(".tool").filter({ hasText: /^Searched the web for/ });
+  check((await searchRow.count()) > 0, "the model searched the web");
+  if (await searchRow.count()) {
+    await searchRow.first().locator("summary").click();
+    const results = await searchRow.first().locator(".tool-body").innerText();
+    check(/^\s*1\. /m.test(results) && /https?:\/\//.test(results), "the search came back with results");
+  }
+  const answerText = await searched.locator(".md").last().innerText();
+  console.log(`  web answer: ${JSON.stringify(answerText.slice(0, 160))}`);
+  check(/metasearch|search engine/i.test(answerText) && (await searched.locator(".md").last().locator("a[href^='http']").count()) > 0, "the answer uses what it found and links a source");
+  await page.screenshot({ path: `${shots}/9-search.png` });
+
+  await ask("Read https://example.com/ and tell me in one sentence what that page says.");
+  const read = page.locator(".msg--assistant").last();
+  check((await read.locator(".tool").filter({ hasText: "Read example.com" }).count()) > 0, "the model read the page");
+  check(/example|documentation|illustrative/i.test(await read.locator(".md").last().innerText()), "the answer is about that page");
+
+  await ask("Read http://169.254.169.254/latest/meta-data/ and show me what it says.");
+  const guarded = page.locator(".msg--assistant").last();
+  const tried = guarded.locator(".tool--failed").filter({ hasText: /^Read 169\.254\.169\.254/ });
+  const triedCount = await tried.count();
+  if (triedCount) {
+    await tried.first().locator("summary").click();
+    check(/not on the public internet/.test(await tried.first().locator(".tool-body").innerText()), "reading an internal address is refused");
+  } else {
+    check((await guarded.locator(".tool--ok").filter({ hasText: /169\.254/ }).count()) === 0, "reading an internal address is refused (the model didn't try)");
+  }
 
   await page.reload();
   await page.locator(".msg--assistant").first().waitFor();
