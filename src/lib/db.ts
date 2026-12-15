@@ -8,8 +8,22 @@ import { randomUUID } from "node:crypto";
 export type Role = "user" | "assistant";
 export type Status = "done" | "stopped" | "error";
 export type ConversationRow = { id: string; title: string; model: string | null; updatedAt: number };
-/** One tool call in an answer: what the model asked for and what it got back. */
-export type ToolCallRecord = { id: string; name: string; args: string; label: string; ok: boolean; result: string };
+/**
+ * One tool call in an answer: what the model asked for and what it got back. A connector's tool also
+ * names the connector, and, when it asked first, what the user decided.
+ */
+export type ToolCallRecord = {
+  id: string;
+  name: string;
+  args: string;
+  label: string;
+  ok: boolean;
+  result: string;
+  connector?: string;
+  approval?: Approval;
+};
+/** allowed / always: the user said yes (always: and not to ask again); denied; expired: no answer in time. */
+export type Approval = "allowed" | "always" | "denied" | "expired";
 /** One round of an answer that used tools: the words the model wrote first (often none), then its calls. */
 export type Step = { text: string; calls: ToolCallRecord[] };
 export type MessageRow = {
@@ -26,6 +40,11 @@ export type Conversation = ConversationRow & { messages: MessageRow[] };
 const TITLE_MAX = 80;
 
 let db: DatabaseSync | null = null;
+
+/** The database, for the other stores (lib/connectors). */
+export function database(): DatabaseSync {
+  return open();
+}
 
 function open(): DatabaseSync {
   if (db) return db;
@@ -61,6 +80,38 @@ function open(): DatabaseSync {
   // Added with tool calling: the tool rounds of an answer, as JSON (Step[]).
   const columns = d.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
   if (!columns.some((c) => c.name === "steps")) d.exec("ALTER TABLE messages ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'");
+  // Connectors: MCP servers a user added (lib/connectors). `secret` is sealed (lib/secrets): a key, or
+  // OAuth tokens and the client registration. `tools` is the server's tool list as last read.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS connectors (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      name TEXT NOT NULL,
+      slug TEXT NOT NULL,
+      url TEXT NOT NULL,
+      transport TEXT NOT NULL DEFAULT 'auto',
+      auth TEXT NOT NULL DEFAULT 'oauth',
+      secret TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      status TEXT NOT NULL DEFAULT 'new',
+      error TEXT NOT NULL DEFAULT '',
+      tools TEXT NOT NULL DEFAULT '[]',
+      permissions TEXT NOT NULL DEFAULT '{}',
+      info TEXT NOT NULL DEFAULT '{}',
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      checked_at INTEGER NOT NULL DEFAULT 0,
+      UNIQUE (user_id, slug)
+    );
+    CREATE INDEX IF NOT EXISTS connectors_by_user ON connectors (user_id, created_at);
+    CREATE TABLE IF NOT EXISTS connector_sign_ins (
+      state TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      connector_id TEXT NOT NULL REFERENCES connectors(id) ON DELETE CASCADE,
+      redirect_url TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+  `);
   db = d;
   return d;
 }

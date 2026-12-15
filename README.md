@@ -36,6 +36,10 @@ much of your plan you have used.
   carries a line with the user's date and time zone. The tools' descriptions cost about 480 prompt
   tokens a message, and a web answer typically a few thousand more (results, a page, and each round
   sending the conversation again).
+- **Connectors (MCP).** Each user can connect remote MCP servers (Streamable HTTP, or the older
+  HTTP+SSE) from **Connectors** in the sidebar, and switch them on and off from the composer. Their
+  tools go to the model next to the built-in ones, named `<connector>__<tool>`. See
+  [Connectors](#connectors-mcp) below.
 - **Limits** are the user's plan at the gateway (free: 20 requests a minute, 2 at once, 200,000
   tokens a day). An answer with tools makes a request per round, so it can hit the per-minute limit
   part-way: it then waits as long as the gateway says (up to a minute, shown under the answer) and
@@ -60,6 +64,8 @@ npm run dev                    # http://localhost:3000
 | `INFERENCE_MODEL` | optional: the model new chats start with (default: the first the gateway lists) |
 | `DATA_DIR` | where the SQLite file goes (default `./data`; `/data` in the image) |
 | `SEARXNG_URL` | optional: a SearXNG to search with (default `http://127.0.0.1:8888`, the one in the image; setting it also stops the image from starting its own) |
+| `SECRETS_KEY` | optional: 32 bytes (hex or base64) that seal connectors' keys and tokens in the database. Default: derived from `CLERK_SECRET_KEY` (change that, and connectors need signing in to again) |
+| `APP_URL` | optional: the app's public address, for connector sign-ins to come back to (default: the request's host, as the proxy forwards it) |
 | `TOOL_MODELS` | optional: models that get tools, comma-separated (default `qwen4-35b-a3b,devstral-small-2-24b,glm-4.7-flash`, the ones whose vLLM has `--enable-auto-tool-choice`). A model that refuses tools anyway is asked again without them. |
 
 ## Add a tool
@@ -79,10 +85,46 @@ Add one object to the `tools` list in `src/lib/tools/index.ts`:
 }
 ```
 
-The server checks the inputs against `params` before `run`, gives each call 20 seconds and cuts a
+The server checks the inputs against `params` before `run`, gives each call 30 seconds and cuts a
 result at 16,000 characters. Text a tool brings back (a web page, say) can try to instruct the model,
 so tools here only read; one that changes something for the user should wait for them to confirm
 it. A tool that fetches a URL the model chose must use `safeFetch` (in `fetch.ts`), never `fetch`.
+
+## Connectors (MCP)
+
+`src/lib/connectors/`, with the routes under `src/app/api/connectors/` and the panel in
+`src/components/Connectors.tsx`.
+
+- **Adding one.** The server's URL; a name (else the server's own); and, if the server takes an API key
+  or token, the header to send it in (`Authorization: Bearer …` by default). Without a key, a server
+  that asks for a sign-in gets one: MCP's OAuth 2.1 with PKCE, through the MCP SDK. quirq chat
+  registers itself with the server's authorization server (dynamic client registration), the person
+  signs in on the server's own site in a window of its own, and it comes back to
+  `/api/connectors/callback`, which checks the `state` was started by the same signed-in user. Tokens
+  are refreshed when they run out; when that fails the connector shows **Sign in**. A server that
+  doesn't allow dynamic registration (GitHub's, say) can be added with a token instead.
+- **Tools** are read when a connector is added (and on **Refresh**) and kept, so a chat doesn't wait
+  for them; connections are kept open for 5 minutes after their last use. Descriptions are cut at
+  3,000 characters; at most 40 connector tools (about 12,000 tokens of descriptions) go with one
+  message, and the panel shows what each connector costs in tokens per message.
+- **Permissions.** Each tool is **Allow** (runs when the model calls it), **Ask** (the person confirms
+  each call in the chat: Allow once, Always allow, Deny) or **Off** (not offered). A tool its server
+  marks read-only starts as Allow; any other tool starts as Ask, since it may change something. The
+  answer waits up to 10 minutes for the decision, with a keep-alive every 15 seconds; Stop or a reload
+  ends the wait and the tool doesn't run. Pending questions are held in memory, so this assumes one
+  app process (as on Launchpad).
+- **Results** go to the model as text (images and audio are named, not shown), cut at 16,000
+  characters and labelled as information, not instructions.
+- **Network.** Connectors use `publicFetch` (`src/lib/tools/fetch.ts`): https only, and every connection
+  the app opens for them is checked when it connects, so a connector, its OAuth servers or a redirect
+  can't reach the cluster, the cloud metadata server or the tailnet. Adding and refreshing are limited
+  to 30 connection attempts per user per 10 minutes, and 10 connectors per user.
+- **Secrets.** A connector's key, OAuth tokens and client registration are sealed with AES-256-GCM
+  (`src/lib/secrets.ts`), bound to their row, and never sent to the browser.
+
+What to keep in mind: text a connector returns (like a web page) can try to steer the model, and a
+chat can combine tools from several servers. That is why tools that may change something ask first by
+default. Connect only servers you trust, and keep Ask on for tools that write.
 
 ## Deploy on Launchpad
 
@@ -116,6 +158,23 @@ image to include web search, since SearXNG is in the image:
 ```bash
 docker run --rm --network host -e PORT=3210 --env-file .env.local -e INFERENCE_BASE_URL=http://127.0.0.1:8080/v1 REPO:latest
 ``` Then it revokes the user's keys and deletes the user.
+
+`e2e/connectors.mjs` checks connectors with throwaway users: DeepWiki (a public server whose tools
+ask first: allow once, deny, always allow), a per-tool Off, Linear's OAuth sign-in starting with this
+app's callback and PKCE, refused addresses (internal, plain http, credentials in the URL), switching
+a connector off in the composer, the calls after a reload, and that another user can't see or change
+them. With `--local` it also runs against the small servers in `e2e/mcp-servers.mjs`: a full OAuth
+sign-in in its own window, a read-only tool, a tool that asks before it writes, a key, a wrong key, and
+the old HTTP+SSE transport; keys and tokens never reach the browser.
+
+```bash
+node e2e/mcp-servers.mjs &        # prints the words its tools return, as JSON
+MCP_UNSAFE_ALLOW_ORIGINS=http://127.0.0.1:9101,http://127.0.0.1:9102,http://127.0.0.1:9103,http://127.0.0.1:9104 npx next start -p 3210 &
+MCP_WORDS='<that JSON>' node --env-file=.env.local e2e/connectors.mjs http://localhost:3210 e2e/shots-connectors --local
+```
+
+`MCP_UNSAFE_ALLOW_ORIGINS` lets connectors reach those local test servers; never set it on a real
+deployment.
 
 `e2e/perf.mjs` times answers on a running app (plain, calculator, reading a page, two rounds of
 web searches), split into the model's turns, the tools and any wait for the rate limit:

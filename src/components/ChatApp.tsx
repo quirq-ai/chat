@@ -1,7 +1,7 @@
 "use client";
 import { UserButton } from "@clerk/nextjs";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Conversation, ConversationRow, MessageRow, Step, ToolCallRecord } from "@/lib/db";
+import type { Approval, Conversation, ConversationRow, MessageRow, Step, ToolCallRecord } from "@/lib/db";
 import type { Usage } from "@/lib/inference";
 import {
   AlertIcon,
@@ -14,6 +14,7 @@ import {
   MenuIcon,
   MoreIcon,
   NewChatIcon,
+  PlugIcon,
   RetryIcon,
   SendIcon,
   SidebarIcon,
@@ -23,11 +24,14 @@ import {
   StopIcon,
   ToolIcon,
 } from "./Icons";
+import { type ConnectorView, ConnectorsMenu, ConnectorsPanel } from "./Connectors";
 import { CopyButton, Markdown } from "./Markdown";
 import { UsageCard, UsagePanel } from "./Usage";
 
 type UiStatus = MessageRow["status"] | "streaming";
-type UiCall = ToolCallRecord & { running?: boolean };
+/** asking: waiting for the person to allow it (approvalId is the question); deciding: their answer is on its way. */
+type UiCall = ToolCallRecord & { running?: boolean; asking?: boolean; approvalId?: string; deciding?: boolean; askError?: string };
+type Decision = "allow" | "always" | "deny";
 type UiStep = Omit<Step, "calls"> & { calls: UiCall[] };
 type UiMessage = {
   key: string;
@@ -62,7 +66,9 @@ const toUi = (m: MessageRow): UiMessage => ({ key: `db${m.id}`, ...m });
 const settle = (steps: UiStep[]): UiStep[] =>
   steps.map((st) => ({
     ...st,
-    calls: st.calls.map((c) => (c.running ? { ...c, running: false, ok: false, result: c.result || "Stopped before this finished." } : c)),
+    calls: st.calls.map((c) =>
+      c.running || c.asking ? { ...c, running: false, asking: false, deciding: false, ok: false, result: c.result || "Stopped before this finished." } : c,
+    ),
   }));
 
 function readStored(name: string): string | null {
@@ -107,6 +113,8 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
   const [usage, setUsage] = useState<Usage | null>(null);
   const [usageError, setUsageError] = useState<string | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
+  const [connectors, setConnectors] = useState<ConnectorView[]>([]);
+  const [connectorsOpen, setConnectorsOpen] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -154,6 +162,51 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
     }
   }, []);
 
+  const loadConnectors = useCallback(async () => {
+    try {
+      const res = await fetch("/api/connectors");
+      if (res.ok) setConnectors(((await res.json()) as { connectors: ConnectorView[] }).connectors);
+    } catch {
+      /* shown as none */
+    }
+  }, []);
+
+  // A connector's sign-in finishes in its own window, which tells this one (or comes back here with ?connectors).
+  useEffect(() => {
+    void loadConnectors();
+    const params = new URLSearchParams(window.location.search);
+    if (params.has("connectors")) {
+      setConnectorsOpen(true);
+      params.delete("connectors");
+      window.history.replaceState(null, "", window.location.pathname + (params.size ? `?${params}` : ""));
+    }
+    const onMessage = (e: MessageEvent) => {
+      if (e.data?.type === "quirq-connector") void loadConnectors();
+    };
+    const onWindowMessage = (e: MessageEvent) => e.origin === window.location.origin && onMessage(e);
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel("quirq-connectors");
+      channel.onmessage = onMessage;
+    } catch {
+      /* older browsers: the message below, or focus */
+    }
+    window.addEventListener("message", onWindowMessage);
+    return () => {
+      channel?.close();
+      window.removeEventListener("message", onWindowMessage);
+    };
+  }, [loadConnectors]);
+
+  const toggleConnector = useCallback(async (c: ConnectorView, enabled: boolean) => {
+    setConnectors((list) => list.map((x) => (x.id === c.id ? { ...x, enabled } : x)));
+    const res = await fetch(`/api/connectors/${c.id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ enabled }) });
+    if (res.ok) {
+      const { connector } = (await res.json()) as { connector: ConnectorView };
+      setConnectors((list) => list.map((x) => (x.id === connector.id ? connector : x)));
+    } else setConnectors((list) => list.map((x) => (x.id === c.id ? { ...x, enabled: !enabled } : x)));
+  }, []);
+
   useEffect(() => {
     void loadUsage();
     const onFocus = () => void loadUsage();
@@ -197,6 +250,32 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
       return copy;
     });
   }, []);
+
+  const patchCall = useCallback(
+    (id: string, fn: (c: UiCall) => UiCall) =>
+      patchLast((m) => ({ ...m, steps: m.steps.map((st) => ({ ...st, calls: st.calls.map((c) => (c.id === id ? fn(c) : c)) })) })),
+    [patchLast],
+  );
+
+  /** The person's answer to a connector tool that asked first. */
+  const decide = useCallback(
+    async (c: UiCall, decision: Decision) => {
+      if (!c.approvalId) return;
+      patchCall(c.id, (x) => ({ ...x, deciding: true, askError: undefined }));
+      try {
+        const res = await fetch("/api/chat/approve", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ id: c.approvalId, decision }),
+        });
+        if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error || `The server answered ${res.status}.`);
+        patchCall(c.id, (x) => ({ ...x, asking: false, deciding: false }));
+      } catch (e) {
+        patchCall(c.id, (x) => ({ ...x, deciding: false, askError: (e as Error).message }));
+      }
+    },
+    [patchCall],
+  );
 
   const stop = useCallback(() => {
     abortRef.current?.abort();
@@ -267,19 +346,20 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
                   content = "";
                 }
                 const last = steps[steps.length - 1];
-                const call: UiCall = { id: ev.id, name: ev.name, args: ev.args, label: ev.label, ok: false, result: "", running: true };
+                const call: UiCall = { id: ev.id, name: ev.name, args: ev.args, label: ev.label, ok: false, result: "", running: true, connector: ev.connector };
                 steps[steps.length - 1] = { ...last, calls: [...last.calls, call] };
                 return { ...m, steps, content, notice: undefined };
               });
               break;
+            case "approval":
+              patchCall(ev.id, (c) => ({ ...c, asking: true, approvalId: ev.approvalId }));
+              patchLast((m) => ({ ...m, notice: undefined }));
+              break;
             case "tool_result":
-              patchLast((m) => ({
-                ...m,
-                steps: m.steps.map((st) => ({
-                  ...st,
-                  calls: st.calls.map((c) => (c.id === ev.id ? { ...c, ok: ev.ok, result: ev.result, running: false } : c)),
-                })),
-              }));
+              patchCall(ev.id, (c) => ({ ...c, ok: ev.ok, result: ev.result, approval: ev.approval, running: false, asking: false, deciding: false }));
+              if (ev.approval === "always") void loadConnectors();
+              break;
+            case "ping":
               break;
             case "done":
               patchLast((m) => ({ ...m, id: ev.messageId, status: ev.status }));
@@ -457,6 +537,11 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
             </section>
           ))}
         </nav>
+        <button type="button" className="side-link" onClick={() => (setConnectorsOpen(true), setDrawer(false), void loadConnectors())}>
+          <PlugIcon size={16} />
+          <span>Connectors</span>
+          {connectors.length > 0 && <span className="side-count">{connectors.filter((c) => c.enabled && c.status === "ok").length}</span>}
+        </button>
         <UsageCard usage={usage} error={usageError} onOpen={() => (setUsageOpen(true), void loadUsage())} />
         <div className="side-foot">
           <UserButton />
@@ -514,6 +599,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
                     last={i === lastAssistant}
                     busy={streaming}
                     onRetry={regenerate}
+                    onDecide={decide}
                   />
                 ),
               )}
@@ -575,10 +661,13 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
                 <LightbulbIcon size={16} />
                 <span>Think</span>
               </button>
+              {toolModels.includes(model) && (
+                <ConnectorsMenu connectors={connectors} onToggle={(c, on) => void toggleConnector(c, on)} onManage={() => setConnectorsOpen(true)} />
+              )}
               <span className="composer-model">
                 {model}
                 {toolModels.includes(model) && (
-                  <span className="composer-tools" title="This model can use tools: a clock and a calculator">
+                  <span className="composer-tools" title="This model can use tools: web search, reading pages, a clock, a calculator and your connectors">
                     <ToolIcon size={13} />
                   </span>
                 )}
@@ -598,11 +687,26 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
         </div>
       </main>
       {usageOpen && <UsagePanel usage={usage} error={usageError} onClose={() => setUsageOpen(false)} />}
+      {connectorsOpen && (
+        <ConnectorsPanel connectors={connectors} setConnectors={setConnectors} reload={loadConnectors} onClose={() => setConnectorsOpen(false)} />
+      )}
     </div>
   );
 }
 
-function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: boolean; busy: boolean; onRetry: () => void }) {
+function AssistantMessage({
+  m,
+  last,
+  busy,
+  onRetry,
+  onDecide,
+}: {
+  m: UiMessage;
+  last: boolean;
+  busy: boolean;
+  onRetry: () => void;
+  onDecide: (c: UiCall, d: Decision) => void;
+}) {
   const live = m.status === "streaming";
   const running = m.steps.some((st) => st.calls.some((c) => c.running));
   const waiting = live && !m.content && !running && (m.steps.length > 0 || !m.reasoning);
@@ -622,7 +726,7 @@ function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: bool
           <div className="step" key={i}>
             {st.text && <Markdown text={st.text} />}
             {st.calls.map((c) => (
-              <ToolCallView key={c.id} c={c} />
+              <ToolCallView key={c.id} c={c} onDecide={(d) => onDecide(c, d)} />
             ))}
           </div>
         ))}
@@ -655,13 +759,31 @@ function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: bool
   );
 }
 
-function ToolCallView({ c }: { c: UiCall }) {
-  const state = c.running ? "running" : c.ok ? "ok" : "failed";
+const DECIDED: Record<Approval, string> = {
+  allowed: "you allowed it",
+  always: "you allowed it from now on",
+  denied: "you declined",
+  expired: "not answered in time",
+};
+
+function ToolCallView({ c, onDecide }: { c: UiCall; onDecide: (d: Decision) => void }) {
+  const state = c.asking ? "asking" : c.running ? "running" : c.ok ? "ok" : c.approval === "denied" ? "declined" : "failed";
+  const icon = c.asking ? (
+    <PlugIcon size={14} />
+  ) : c.running ? (
+    <span className="spinner" aria-label="Running" />
+  ) : c.ok ? (
+    c.connector ? <PlugIcon size={14} /> : <ToolIcon size={14} />
+  ) : (
+    <AlertIcon size={14} />
+  );
   return (
+    <div className="tool-wrap">
     <details className={`tool tool--${state}`}>
       <summary>
-        <span className="tool-icon">{c.running ? <span className="spinner" aria-label="Running" /> : c.ok ? <ToolIcon size={14} /> : <AlertIcon size={14} />}</span>
+        <span className="tool-icon">{icon}</span>
         <span className="tool-label">{c.label}</span>
+        {c.approval && <span className="tool-decided">· {DECIDED[c.approval]}</span>}
         <ChevronDownIcon size={12} className="tool-chevron" />
       </summary>
       <div className="tool-body">
@@ -669,14 +791,35 @@ function ToolCallView({ c }: { c: UiCall }) {
           <span>Input</span>
           <pre>{pretty(c.args)}</pre>
         </div>
-        {!c.running && (
+        {!c.running && !c.asking && (
           <div className="tool-part">
-            <span>{c.ok ? "Result" : "Didn't work"}</span>
+            <span>{c.ok ? "Result" : c.approval === "denied" || c.approval === "expired" ? "Not run" : "Didn't work"}</span>
             <pre>{c.result}</pre>
           </div>
         )}
       </div>
     </details>
+    {c.asking && (
+      <div className="ask" role="group" aria-label="Allow this tool to run?">
+        <p>
+          <b>{c.connector ?? "A connector"}</b> wants to run this. It may change something there. Allow it?
+        </p>
+        <pre className="ask-args">{pretty(c.args)}</pre>
+        <div className="ask-actions">
+          <button type="button" className="btn btn--primary btn--small" onClick={() => onDecide("allow")} disabled={c.deciding}>
+            Allow once
+          </button>
+          <button type="button" className="btn btn--ghost btn--small" onClick={() => onDecide("always")} disabled={c.deciding}>
+            Always allow
+          </button>
+          <button type="button" className="btn btn--ghost btn--small btn--danger" onClick={() => onDecide("deny")} disabled={c.deciding}>
+            Deny
+          </button>
+        </div>
+        {c.askError && <p className="form-error">{c.askError}</p>}
+      </div>
+    )}
+    </div>
   );
 }
 

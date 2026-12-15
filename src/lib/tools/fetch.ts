@@ -6,6 +6,7 @@
 //   - redirects are followed by hand, at most 5, each one checked the same way;
 //   - at most MAX_BYTES of body, and a time limit for the whole fetch.
 import { BlockList, isIP } from "node:net";
+import { Agent, buildConnector, fetch as undiciFetch } from "undici";
 import { lookup as dnsLookup, type LookupAddress } from "node:dns";
 import http from "node:http";
 import https from "node:https";
@@ -41,7 +42,7 @@ export function isPublicAddress(address: string): boolean {
 }
 
 /** Connects only to public addresses: used by http(s).request in place of dns.lookup. */
-function safeLookup(
+export function safeLookup(
   hostname: string,
   options: { all?: boolean },
   callback: (err: NodeJS.ErrnoException | null, address: string | LookupAddress[], family?: number) => void,
@@ -154,4 +155,94 @@ export function decodeBody(f: Fetched): string {
   } catch {
     return new TextDecoder("utf-8").decode(f.body);
   }
+}
+
+// ── Services: connectors (MCP servers) the user adds ────────────────────────────────────────────────
+// The same rule for a long-lived connection: every socket the agent opens is checked when it connects
+// (the host's addresses through safeLookup, an IP written in the URL directly), so redirects and DNS
+// changes can't reach the cluster either. Only https: connectors carry the user's tokens.
+// MCP_UNSAFE_ALLOW_ORIGINS (e.g. "http://127.0.0.1:9101") lets the end-to-end test reach its own local
+// servers; never set it on a real deployment.
+const MAX_SERVICE_BYTES = 16_000_000; // one response; a longer stream is cut off (and reconnected)
+const MAX_SERVICE_REDIRECTS = 5;
+const unsafeOrigins = new Set(
+  (process.env.MCP_UNSAFE_ALLOW_ORIGINS ?? "").split(",").map((o) => o.trim().replace(/\/+$/, "")).filter(Boolean),
+);
+const unsafeHosts = new Set([...unsafeOrigins].map((o) => new URL(o).host));
+
+const connectPublic = buildConnector({ lookup: safeLookup as never, timeout: 10_000 });
+const publicAgent = new Agent({
+  connect: (opts, callback) => {
+    const host = opts.hostname.replace(/^\[|\]$/g, "");
+    const allowed = unsafeHosts.has(`${opts.hostname}:${opts.port}`) || unsafeHosts.has(opts.hostname);
+    if (!allowed && isIP(host) && !isPublicAddress(host)) {
+      callback(new FetchRefused(`${host} is not on the public internet.`), null);
+      return;
+    }
+    connectPublic(opts, callback);
+  },
+});
+
+/** Checks a connector's URL (or one it sends us to); throws FetchRefused with the reason. */
+export function checkServiceUrl(raw: string | URL): URL {
+  let url: URL;
+  try {
+    url = new URL(String(raw));
+  } catch {
+    throw new FetchRefused("That is not a valid URL.");
+  }
+  if (unsafeOrigins.has(url.origin)) return url;
+  if (url.protocol !== "https:") throw new FetchRefused("Connectors must use https.");
+  if (url.username || url.password) throw new FetchRefused("Put a key in the key field, not in the URL.");
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  if (isIP(host) && !isPublicAddress(host)) throw new FetchRefused(`${host} is not on the public internet.`);
+  if (/^(localhost|.*\.localhost|.*\.local|.*\.internal|.*\.svc|.*\.cluster\.local)$/i.test(host)) {
+    throw new FetchRefused(`${host} is not on the public internet.`);
+  }
+  return url;
+}
+
+/**
+ * fetch() for connectors: public https only, checked on every connection; redirects followed by hand
+ * (each checked) unless the caller asks for "manual"; at most MAX_SERVICE_BYTES of body. Streams.
+ */
+export async function publicFetch(input: string | URL | Request, init: RequestInit = {}): Promise<Response> {
+  if (input instanceof Request) throw new FetchRefused("publicFetch takes a URL.");
+  let url = checkServiceUrl(input);
+  let method = (init.method ?? "GET").toUpperCase();
+  let body = init.body;
+  const manual = init.redirect === "manual" || init.redirect === "error";
+  for (let hop = 0; ; hop++) {
+    const res = (await undiciFetch(url, {
+      ...(init as object),
+      method,
+      body: body as never,
+      redirect: "manual",
+      dispatcher: publicAgent,
+    } as never)) as unknown as Response;
+    const location = res.headers.get("location");
+    if (manual || res.status < 300 || res.status >= 400 || !location) return capped(res);
+    await res.body?.cancel();
+    if (hop >= MAX_SERVICE_REDIRECTS) throw new FetchRefused("Too many redirects.");
+    url = checkServiceUrl(new URL(location, url));
+    if (res.status === 303 || ((res.status === 301 || res.status === 302) && method === "POST")) {
+      method = "GET";
+      body = undefined;
+    }
+  }
+}
+
+function capped(res: Response): Response {
+  if (!res.body || [101, 204, 205, 304].includes(res.status)) return res;
+  let size = 0;
+  const body = res.body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, ctl) {
+        size += chunk.byteLength;
+        if (size > MAX_SERVICE_BYTES) ctl.error(new FetchRefused(`The server sent more than ${MAX_SERVICE_BYTES / 1e6} MB.`));
+        else ctl.enqueue(chunk);
+      },
+    }),
+  );
+  return new Response(body, { status: res.status, statusText: res.statusText, headers: res.headers });
 }

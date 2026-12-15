@@ -1,7 +1,7 @@
 // POST /api/chat: ask the model and stream its answer back as NDJSON events, one JSON object a line:
 //   start {conversationId, title, created}   reasoning {text}   text {text}
-//   tool_call {round, id, name, args, label}   tool_result {id, ok, result}   wait {seconds}
-//   done {messageId, status}   title {title}   error {message}
+//   tool_call {round, id, name, args, label, connector?}   tool_result {id, ok, result, approval?}
+//   approval {id, approvalId}   ping {}   wait {seconds}   done {messageId, status}   title {title}   error {message}
 // The question is saved first; the answer is saved when it ends, also when it was stopped part-way.
 //
 // Tools: for models that can call tools, the request carries the tools in lib/tools. When the model
@@ -9,7 +9,15 @@
 // until the model answers in words (at most MAX_ROUNDS rounds of calls). Text the model writes in a
 // round before its calls goes with that round (a "step"); `text` events after a tool_call of a new
 // round belong to the next round.
+//
+// Connectors (lib/connectors): the user's MCP servers add their tools to the built-in ones. A
+// connector tool set to "ask" sends `approval` and waits (up to APPROVAL_MS, with a `ping` every 15 s
+// to keep the stream open) for the person's answer at /api/chat/approve before it runs.
 import { auth } from "@clerk/nextjs/server";
+import { randomUUID } from "node:crypto";
+import { waitForDecision } from "@/lib/approvals";
+import { allowAlways, labelOf as connectorLabel, runConnectorTool, toolsFor } from "@/lib/connectors";
+import { callbackUrl } from "@/lib/origin";
 import {
   addMessage,
   cleanTitle,
@@ -35,6 +43,7 @@ const MAX_CALLS = 8; // calls run in one round
 // 1 s for "too many at once"): wait and go on, up to a minute in all. A longer wait (the daily token
 // limit) ends the answer with the gateway's words instead.
 const MAX_WAIT_MS = 61_000;
+const APPROVAL_MS = 10 * 60_000; // how long a connector tool waits for the person to allow it
 
 type Body = {
   conversationId?: string;
@@ -78,6 +87,8 @@ export async function POST(req: Request) {
 
   const conv = getConversation(userId, conversationId)!;
   let tools = supportsTools(model);
+  const connectors = tools ? toolsFor(userId) : { specs: [], byName: new Map(), left: 0 };
+  const redirectUrl = callbackUrl(req);
   // The model doesn't know today's date: give it the user's, in a line (about 25 tokens).
   const today = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
   const context: ChatMessage = { role: "system", content: `Today is ${today} where the user is (time zone ${timeZone}).` };
@@ -115,7 +126,7 @@ export async function POST(req: Request) {
             stream: true,
             stream_options: { include_usage: true },
             ...(body.think ? {} : { reasoning_effort: "none" }),
-            ...(withTools ? { tools: toolSpecs() } : {}),
+            ...(withTools ? { tools: [...toolSpecs(), ...connectors.specs] } : {}),
           });
           const post = () => gatewayFetch(key, "/chat/completions", { method: "POST", body: payload, signal: upstream.signal });
           let res = await post();
@@ -184,15 +195,48 @@ export async function POST(req: Request) {
             tool_calls: asked.map((c) => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args } })),
           });
           for (const [i, c] of asked.entries()) {
-            const record: ToolCallRecord = { ...c, label: labelFor(c.name, c.args), ok: false, result: "Stopped before this ran." };
+            const linked = connectors.byName.get(c.name);
+            const record: ToolCallRecord = {
+              ...c,
+              label: linked ? connectorLabel(linked) : labelFor(c.name, c.args),
+              ok: false,
+              result: "Stopped before this ran.",
+              ...(linked ? { connector: linked.row.name } : {}),
+            };
             step.calls.push(record);
-            send({ type: "tool_call", round, id: c.id, name: c.name, args: c.args, label: record.label });
+            send({ type: "tool_call", round, id: c.id, name: c.name, args: c.args, label: record.label, connector: record.connector });
             if (i >= MAX_CALLS) {
               record.result = `Not run: at most ${MAX_CALLS} calls at a time. Call it again in the next round if you still need it.`;
-            } else if (!upstream.signal.aborted) {
+            } else if (upstream.signal.aborted) {
+              // stopped: leave it
+            } else if (linked) {
+              let allowed = linked.permission === "allow";
+              if (linked.permission === "ask") {
+                const approvalId = randomUUID();
+                send({ type: "approval", id: c.id, approvalId });
+                const outcome = await waitForDecision(approvalId, userId, upstream.signal, APPROVAL_MS, () => send({ type: "ping" }));
+                if (outcome === "allow" || outcome === "always") {
+                  allowed = true;
+                  record.approval = outcome === "always" ? "always" : "allowed";
+                  if (outcome === "always") {
+                    allowAlways(userId, linked.row.id, linked.tool.name);
+                    linked.permission = "allow"; // and for the rest of this answer
+                  }
+                } else if (outcome === "deny") {
+                  record.approval = "denied";
+                  record.result = "The user chose not to run this. Don't call it again unless they ask; go on without it.";
+                } else if (outcome === "expired") {
+                  record.approval = "expired";
+                  record.result = "The user didn't answer in time, so this didn't run.";
+                }
+              }
+              if (allowed && !upstream.signal.aborted) {
+                Object.assign(record, await runConnectorTool(linked, c.args, upstream.signal, redirectUrl));
+              }
+            } else {
               Object.assign(record, await runTool(c.name, c.args, { timeZone, signal: upstream.signal }));
             }
-            send({ type: "tool_result", id: c.id, ok: record.ok, result: record.result });
+            send({ type: "tool_result", id: c.id, ok: record.ok, result: record.result, approval: record.approval });
             messages.push({ role: "tool", tool_call_id: c.id, content: record.result });
           }
           if (upstream.signal.aborted) throw new Error("stopped");

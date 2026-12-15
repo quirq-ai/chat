@@ -41,6 +41,9 @@ export const LightbulbIcon = (p: P) => (
 export const ToolIcon = (p: P) => (
   <Stroke {...p} at="0 0" d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z" />
 );
+// A plug, for connectors (Lucide's "plug", ISC).
+export const PlugIcon = (p: P) => <Stroke {...p} at="0 0" d="M12 22v-5 M9 8V2 M15 8V2 M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />;
+export const PlusIcon = (p: P) => <Stroke {...p} at="5 5" d="M7 0 L7 14 M0 7 L14 7" />;
 export const AlertIcon = (p: P) => <Stroke {...p} at="2.5 3" d="M9.5 0 L19 17 L0 17 Z M9.5 6.5 L9.5 10.5 M9.5 13.5 L9.5 13.6" />;
 
 export function MoreIcon({ size = 18, className }: P) {
