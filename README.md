@@ -37,7 +37,9 @@ much of your plan you have used.
   tokens a message, and a web answer typically a few thousand more (results, a page, and each round
   sending the conversation again).
 - **Limits** are the user's plan at the gateway (free: 20 requests a minute, 2 at once, 200,000
-  tokens a day); the gateway's refusal is shown under the message, with **Try again**.
+  tokens a day). An answer with tools makes a request per round, so it can hit the per-minute limit
+  part-way: it then waits as long as the gateway says (up to a minute, shown under the answer) and
+  goes on. Past that (the daily limit) the gateway's refusal is shown, with **Try again**.
 
 Stack: Next.js 16 (App Router, standalone output), `@clerk/nextjs` 7, `react-markdown`, plain CSS with
 xo-coworker's tokens and fonts (Geist, DM Sans, JetBrains Mono).
@@ -114,6 +116,13 @@ image to include web search, since SearXNG is in the image:
 ```bash
 docker run --rm --network host -e PORT=3210 --env-file .env.local -e INFERENCE_BASE_URL=http://127.0.0.1:8080/v1 REPO:latest
 ``` Then it revokes the user's keys and deletes the user.
+
+`e2e/perf.mjs` times answers on a running app (plain, calculator, reading a page, two rounds of
+web searches), split into the model's turns, the tools and any wait for the rate limit:
+
+```bash
+node --env-file=.env.local e2e/perf.mjs https://<app> 2
+```
 
 ```bash
 npm run build && npx next start -p 3210 &

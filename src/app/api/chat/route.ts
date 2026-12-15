@@ -1,6 +1,6 @@
 // POST /api/chat: ask the model and stream its answer back as NDJSON events, one JSON object a line:
 //   start {conversationId, title, created}   reasoning {text}   text {text}
-//   tool_call {round, id, name, args, label}   tool_result {id, ok, result}
+//   tool_call {round, id, name, args, label}   tool_result {id, ok, result}   wait {seconds}
 //   done {messageId, status}   title {title}   error {message}
 // The question is saved first; the answer is saved when it ends, also when it was stopped part-way.
 //
@@ -30,6 +30,11 @@ const MAX_QUESTION = 100_000;
 const MAX_HISTORY = 400_000; // characters of earlier turns sent along; the oldest are left out past it
 const MAX_ROUNDS = 6; // rounds of tool calls in one answer; after them the model must answer in words
 const MAX_CALLS = 8; // calls run in one round
+// An answer with tools makes a request per round, so it can run into the plan's per-minute limit
+// part-way. The gateway then says how long to wait (Retry-After: up to 60 s for the sliding minute,
+// 1 s for "too many at once"): wait and go on, up to a minute in all. A longer wait (the daily token
+// limit) ends the answer with the gateway's words instead.
+const MAX_WAIT_MS = 61_000;
 
 type Body = {
   conversationId?: string;
@@ -100,6 +105,7 @@ export async function POST(req: Request) {
       let reasoning = "";
       let status: Status = "done";
       const steps: Step[] = [];
+      let waited = 0;
       try {
         for (let round = 0; ; round++) {
           const withTools = tools && round < MAX_ROUNDS;
@@ -115,6 +121,16 @@ export async function POST(req: Request) {
           let res = await post();
           if (res.status === 401) {
             key = await keyFor(userId, true); // the key was revoked elsewhere: find or make another, once
+            res = await post();
+          }
+          while (res.status === 429 && !upstream.signal.aborted) {
+            const seconds = Number(res.headers.get("retry-after"));
+            const ms = (Number.isFinite(seconds) && seconds > 0 ? seconds : 3) * 1000;
+            if (waited + ms > MAX_WAIT_MS) break;
+            await res.body?.cancel();
+            send({ type: "wait", seconds: Math.ceil(ms / 1000) });
+            await sleep(ms, upstream.signal);
+            waited += ms;
             res = await post();
           }
           if (!res.ok || !res.body) {
@@ -207,6 +223,13 @@ export async function POST(req: Request) {
 
   return new Response(stream, {
     headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store", "X-Accel-Buffering": "no" },
+  });
+}
+
+function sleep(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    signal.addEventListener("abort", () => (clearTimeout(timer), resolve()), { once: true });
   });
 }
 

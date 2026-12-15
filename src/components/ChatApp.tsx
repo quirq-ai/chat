@@ -38,6 +38,8 @@ type UiMessage = {
   steps: UiStep[];
   status: UiStatus;
   error?: string;
+  /** While the answer waits out the plan's per-minute limit. */
+  notice?: string;
 };
 type Props = {
   conversations: ConversationRow[];
@@ -247,10 +249,13 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
               touch(ev.conversationId, ev.created ? { title: ev.title, model } : {});
               break;
             case "reasoning":
-              patchLast((m) => ({ ...m, reasoning: m.reasoning + ev.text }));
+              patchLast((m) => ({ ...m, reasoning: m.reasoning + ev.text, notice: undefined }));
               break;
             case "text":
-              patchLast((m) => ({ ...m, content: m.content + ev.text }));
+              patchLast((m) => ({ ...m, content: m.content + ev.text, notice: undefined }));
+              break;
+            case "wait":
+              patchLast((m) => ({ ...m, notice: `Over your plan's per-minute limit: continuing in ${ev.seconds} s…` }));
               break;
             case "tool_call":
               // The first call of a round: what the model wrote so far belongs to that round.
@@ -264,7 +269,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
                 const last = steps[steps.length - 1];
                 const call: UiCall = { id: ev.id, name: ev.name, args: ev.args, label: ev.label, ok: false, result: "", running: true };
                 steps[steps.length - 1] = { ...last, calls: [...last.calls, call] };
-                return { ...m, steps, content };
+                return { ...m, steps, content, notice: undefined };
               });
               break;
             case "tool_result":
@@ -622,6 +627,7 @@ function AssistantMessage({ m, last, busy, onRetry }: { m: UiMessage; last: bool
           </div>
         ))}
         {m.content ? <Markdown text={m.content} /> : waiting ? <Dots /> : null}
+        {live && m.notice && <p className="note">{m.notice}</p>}
         {m.status === "streaming" && m.content && <span className="caret" aria-hidden="true" />}
         {m.status === "stopped" && <p className="note">Stopped.</p>}
         {m.status === "error" && (
