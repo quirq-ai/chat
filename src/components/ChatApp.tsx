@@ -683,7 +683,9 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
               )}
             </div>
           </form>
-          <p className="fineprint">Answers come from open models on quirq inference and can be wrong. Check what matters.</p>
+          <p className={`fineprint${empty ? " fineprint--empty" : ""}`}>
+            Answers come from open models on quirq inference and can be wrong. Conversations may be reviewed by quirq admins for safety and support.
+          </p>
         </div>
       </main>
       {usageOpen && <UsagePanel usage={usage} error={usageError} onClose={() => setUsageOpen(false)} />}

@@ -194,3 +194,75 @@ function parseSteps(raw: string): Step[] {
     return [];
   }
 }
+
+// ---- admin: read-only, across all users (only the admin API in app/api/admin uses these) ----
+export type AdminConversationRow = {
+  id: string; userId: string; title: string; model: string | null; createdAt: number; updatedAt: number;
+  messages: number; userMessages: number;
+};
+export type AdminMessageRow = MessageRow & { createdAt: number };
+export type AdminUserRow = { userId: string; conversations: number; userMessages: number; firstAt: number; lastAt: number };
+
+/** Conversations, most recently active first. `q` matches the title or any message's text; `before` pages on updatedAt. */
+export function adminConversations(o: { userId?: string; q?: string; before?: number; limit?: number }): AdminConversationRow[] {
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  if (o.userId) { where.push("c.user_id = ?"); args.push(o.userId); }
+  if (o.before) { where.push("c.updated_at < ?"); args.push(o.before); }
+  if (o.q) {
+    where.push("(c.title LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM messages s WHERE s.conversation_id = c.id AND s.content LIKE ? ESCAPE '\\'))");
+    const like = `%${o.q.replace(/[\\%_]/g, (ch) => "\\" + ch)}%`;
+    args.push(like, like);
+  }
+  const limit = Math.max(1, Math.min(o.limit ?? 50, 200));
+  return plain<AdminConversationRow>(
+    open()
+      .prepare(
+        `SELECT c.id, c.user_id AS userId, c.title, c.model, c.created_at AS createdAt, c.updated_at AS updatedAt,
+           (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS messages,
+           (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.role = 'user') AS userMessages
+         FROM conversations c ${where.length ? "WHERE " + where.join(" AND ") : ""}
+         ORDER BY c.updated_at DESC LIMIT ?`,
+      )
+      .all(...args, limit),
+  );
+}
+
+/** One conversation with every message, whoever it belongs to. */
+export function adminConversation(id: string): (AdminConversationRow & { messageList: AdminMessageRow[] }) | null {
+  const [conv] = adminConversationsById(id);
+  if (!conv) return null;
+  const rows = plain<Omit<AdminMessageRow, "steps"> & { steps: string }>(
+    open()
+      .prepare("SELECT id, role, content, reasoning, model, status, steps, created_at AS createdAt FROM messages WHERE conversation_id = ? ORDER BY id")
+      .all(id),
+  );
+  return { ...conv, messageList: rows.map((m) => ({ ...m, steps: parseSteps(m.steps) })) };
+}
+
+function adminConversationsById(id: string): AdminConversationRow[] {
+  return plain<AdminConversationRow>(
+    open()
+      .prepare(
+        `SELECT c.id, c.user_id AS userId, c.title, c.model, c.created_at AS createdAt, c.updated_at AS updatedAt,
+           (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id) AS messages,
+           (SELECT COUNT(*) FROM messages m WHERE m.conversation_id = c.id AND m.role = 'user') AS userMessages
+         FROM conversations c WHERE c.id = ?`,
+      )
+      .all(id),
+  );
+}
+
+/** Every user who has a conversation: how many, how many messages they sent, first and last activity. */
+export function adminUsers(): AdminUserRow[] {
+  return plain<AdminUserRow>(
+    open()
+      .prepare(
+        `SELECT c.user_id AS userId, COUNT(DISTINCT c.id) AS conversations,
+           COUNT(m.id) AS userMessages, MIN(c.created_at) AS firstAt, MAX(c.updated_at) AS lastAt
+         FROM conversations c LEFT JOIN messages m ON m.conversation_id = c.id AND m.role = 'user'
+         GROUP BY c.user_id ORDER BY lastAt DESC`,
+      )
+      .all(),
+  );
+}

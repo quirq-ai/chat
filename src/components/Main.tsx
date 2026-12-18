@@ -56,7 +56,7 @@ function Landing() {
           </button>
         </SignUpButton>
       </div>
-      <p className="landing-foot">Your chats are private to your account.</p>
+      <p className="landing-foot">Your chats are private to your account, except that quirq admins may review them for safety and support.</p>
     </main>
   );
 }

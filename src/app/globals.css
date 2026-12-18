@@ -493,6 +493,7 @@ code { font-family: var(--mono); }
   .composer-model { display: none; }
   .composer-row .send { margin-left: auto; } /* the model's name pushed it right on wider screens */
   .fineprint { display: none; }
+  .fineprint.fineprint--empty { display: block; } /* the admin notice, where a new chat has room for it */
   .row-more { opacity: 1; }
   .row a { padding-right: 36px; }
   .stats { grid-template-columns: minmax(0, 1fr); }
