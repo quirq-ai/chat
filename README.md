@@ -40,7 +40,7 @@ much of your plan you have used.
   HTTP+SSE) from **Connectors** in the sidebar, and switch them on and off from the composer. Their
   tools go to the model next to the built-in ones, named `<connector>__<tool>`. See
   [Connectors](#connectors-mcp) below.
-- **Limits** are the user's plan at the gateway (free: 20 requests a minute, 2 at once, 200,000
+- **Limits** are the user's plan at the gateway (free: 20 requests a minute, 2 at once, 20,000,000
   tokens a day). An answer with tools makes a request per round, so it can hit the per-minute limit
   part-way: it then waits as long as the gateway says (up to a minute, shown under the answer) and
   goes on. Past that (the daily limit) the gateway's refusal is shown, with **Try again**.
