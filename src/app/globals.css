@@ -153,6 +153,7 @@ code { font-family: var(--mono); }
   border-radius: var(--r); color: var(--ink-3);
 }
 .side-link:hover { background: var(--hover-fill); color: var(--ink); }
+.side-hint { margin: -4px 10px 10px; color: var(--ink-4); font-size: 13px; line-height: 18px; }
 .side-count {
   margin-left: auto; min-width: 20px; padding: 0 6px; border-radius: var(--r-pill); text-align: center;
   font-size: 12px; line-height: 18px; color: var(--accent); background: rgba(var(--accent-rgb), .12);

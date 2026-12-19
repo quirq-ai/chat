@@ -126,6 +126,22 @@ What to keep in mind: text a connector returns (like a web page) can try to stee
 chat can combine tools from several servers. That is why tools that may change something ask first by
 default. Connect only servers you trust, and keep Ask on for tools that write.
 
+## Install as an app
+
+quirq chat is a progressive web app, so it can be installed on a phone or a computer and opens in its
+own window, with its own icon:
+
+- **Android, Chrome, Edge**: *Install app* in the sidebar, or the browser's own install button.
+- **iPhone and iPad**: Share, then *Add to Home Screen*. The sidebar's *Install app* shows these steps.
+- **Safari on a Mac**: File, then *Add to Dock*.
+
+The pieces: `src/app/manifest.ts` (served as `/manifest.webmanifest`), the icons in `public/icons` and
+`public/apple-touch-icon.png` (drawn by `node scripts/icons.mjs` from the q in `Icons.tsx`), and the
+service worker `public/sw.js`, registered by `src/components/Pwa.tsx` in production builds. The service
+worker stores nothing of anyone's chats: pages and API calls always go to the network, and the one thing
+it keeps is `public/offline.html`, shown when there is no connection. `sw.js` is served with
+`no-cache`, so a new release reaches installed apps on their next visit.
+
 ## Deploy on Launchpad
 
 A `blank` app (your own image) on port 3000, health check `/healthz`, with a disk at `/data`. The
@@ -158,6 +174,11 @@ image to include web search, since SearXNG is in the image:
 ```bash
 docker run --rm --network host -e PORT=3210 --env-file .env.local -e INFERENCE_BASE_URL=http://127.0.0.1:8080/v1 REPO:latest
 ``` Then it revokes the user's keys and deletes the user.
+
+`e2e/pwa.mjs` checks the app installs (Chromium reports no installability errors; manifest, icons and
+the Apple icon are right), that the service worker controls the page and a chat still streams through
+it, that its cache holds only the offline page, the offline page itself, and the steps shown on an
+iPhone. Run it against a production build: `node --env-file=.env.local e2e/pwa.mjs http://localhost:3210`.
 
 `e2e/connectors.mjs` checks connectors with throwaway users: DeepWiki (a public server whose tools
 ask first: allow once, deny, always allow), a per-tool Off, Linear's OAuth sign-in starting with this

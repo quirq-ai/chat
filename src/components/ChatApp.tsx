@@ -10,6 +10,7 @@ import {
   CloseIcon,
   DeleteIcon,
   EditIcon,
+  InstallIcon,
   LightbulbIcon,
   MenuIcon,
   MoreIcon,
@@ -26,6 +27,7 @@ import {
 } from "./Icons";
 import { type ConnectorView, ConnectorsMenu, ConnectorsPanel } from "./Connectors";
 import { CopyButton, Markdown } from "./Markdown";
+import { useInstall } from "./Pwa";
 import { UsageCard, UsagePanel } from "./Usage";
 
 type UiStatus = MessageRow["status"] | "streaming";
@@ -115,6 +117,8 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
   const [usageOpen, setUsageOpen] = useState(false);
   const [connectors, setConnectors] = useState<ConnectorView[]>([]);
   const [connectorsOpen, setConnectorsOpen] = useState(false);
+  const install = useInstall();
+  const [installSteps, setInstallSteps] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -542,6 +546,18 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
           <span>Connectors</span>
           {connectors.length > 0 && <span className="side-count">{connectors.filter((c) => c.enabled && c.status === "ok").length}</span>}
         </button>
+        {install && (
+          <>
+            <button
+              type="button" className="side-link" aria-expanded={install.kind === "steps" ? installSteps : undefined}
+              onClick={() => (install.kind === "prompt" ? void install.run() : setInstallSteps((v) => !v))}
+            >
+              <InstallIcon size={16} />
+              <span>Install app</span>
+            </button>
+            {install.kind === "steps" && installSteps && <p className="side-hint">{install.text}</p>}
+          </>
+        )}
         <UsageCard usage={usage} error={usageError} onOpen={() => (setUsageOpen(true), void loadUsage())} />
         <div className="side-foot">
           <UserButton />

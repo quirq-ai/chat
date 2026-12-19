@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#141414">
+<title>quirq chat · offline</title>
+<style>
+  :root { color-scheme: dark; }
+  html, body { height: 100%; margin: 0; }
+  body { display: grid; place-items: center; padding: 24px; box-sizing: border-box; background: #141414; color: #EDEDED;
+    font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center; }
+  main { max-width: 340px; display: flex; flex-direction: column; align-items: center; gap: 14px; }
+  svg { width: 56px; height: 56px; }
+  h1 { margin: 0; font-size: 20px; font-weight: 600; }
+  p { margin: 0; color: #ACACAC; }
+  button { height: 38px; padding: 0 18px; border: 0; border-radius: 10px; background: #83D63A; color: #141414;
+    font: inherit; font-weight: 600; cursor: pointer; }
+  button:hover { background: #96DC58; }
+</style>
+</head>
+<body>
+<main>
+  <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#000"/><path transform="translate(15,9) scale(0.34)" fill="#f4f3f0" fill-rule="evenodd" d="M50 0A50 50 0 0 1 100 50V118A14 14 0 0 1 86 132A14 14 0 0 1 72 118V94.87A50 50 0 1 1 50 0ZM50 33A17 17 0 1 0 50 67A17 17 0 1 0 50 33Z"/></svg>
+  <h1>You're offline</h1>
+  <p>quirq chat needs a connection to reach the models. Your chats are safe and will be here when you're back.</p>
+  <button type="button" onclick="location.reload()">Try again</button>
+</main>
+<script>window.addEventListener("online", () => location.reload());</script>
+</body>
+</html>

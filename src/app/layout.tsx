@@ -1,11 +1,15 @@
 import type { Metadata, Viewport } from "next";
 import { ClerkProvider } from "@clerk/nextjs";
+import { RegisterServiceWorker } from "@/components/Pwa";
 import "./globals.css";
 
 export const metadata: Metadata = {
   title: "quirq chat",
   description: "Chat with the open models on quirq inference.",
-  icons: { icon: "/favicon.svg" },
+  applicationName: "quirq chat",
+  icons: { icon: "/favicon.svg", apple: "/apple-touch-icon.png" },
+  // Installed on an iPhone or iPad: its name under the icon, and a black status bar over the dark app.
+  appleWebApp: { capable: true, title: "quirq", statusBarStyle: "black" },
 };
 
 export const viewport: Viewport = {
@@ -41,7 +45,10 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <ClerkProvider appearance={appearance}>
       <html lang="en">
-        <body>{children}</body>
+        <body>
+          {children}
+          <RegisterServiceWorker />
+        </body>
       </html>
     </ClerkProvider>
   );
