@@ -131,9 +131,15 @@ default. Connect only servers you trust, and keep Ask on for tools that write.
 quirq chat is a progressive web app, so it can be installed on a phone or a computer and opens in its
 own window, with its own icon:
 
-- **Android, Chrome, Edge**: *Install app* in the sidebar, or the browser's own install button.
-- **iPhone and iPad**: Share, then *Add to Home Screen*. The sidebar's *Install app* shows these steps.
+- **Android, Chrome, Edge**: *Install* in the banner at the top of the chat, *Install app* in the
+  sidebar, or the browser's own install button.
+- **iPhone and iPad**: Share, then *Add to Home Screen*. The banner and the sidebar's *Install app* show
+  these steps.
 - **Safari on a Mac**: File, then *Add to Dock*.
+
+The banner shows to signed-in people whose browser can install the app. It goes away for good on that
+device once they install it, wave it away with its X, or say no to the browser's install prompt; the
+sidebar's *Install app* stays. Inside the installed app neither is shown.
 
 The pieces: `src/app/manifest.ts` (served as `/manifest.webmanifest`), the icons in `public/icons` and
 `public/apple-touch-icon.png` (drawn by `node scripts/icons.mjs` from the q in `Icons.tsx`), and the
@@ -173,12 +179,15 @@ image to include web search, since SearXNG is in the image:
 
 ```bash
 docker run --rm --network host -e PORT=3210 --env-file .env.local -e INFERENCE_BASE_URL=http://127.0.0.1:8080/v1 REPO:latest
-``` Then it revokes the user's keys and deletes the user.
+```
+
+Then it revokes the user's keys and deletes the user.
 
 `e2e/pwa.mjs` checks the app installs (Chromium reports no installability errors; manifest, icons and
 the Apple icon are right), that the service worker controls the page and a chat still streams through
-it, that its cache holds only the offline page, the offline page itself, and the steps shown on an
-iPhone. Run it against a production build: `node --env-file=.env.local e2e/pwa.mjs http://localhost:3210`.
+it, that its cache holds only the offline page, the offline page itself, the install banner (its Install
+button, and that a no or its X keeps it away), the steps shown on an iPhone, and that the installed app
+shows no banner. Run it against a production build: `node --env-file=.env.local e2e/pwa.mjs http://localhost:3210`.
 
 `e2e/connectors.mjs` checks connectors with throwaway users: DeepWiki (a public server whose tools
 ask first: allow once, deny, always allow), a per-tool Off, Linear's OAuth sign-in starting with this

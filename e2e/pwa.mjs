@@ -83,6 +83,10 @@ try {
   const offer = page.locator(".side-link", { hasText: "Install app" });
   const offered = await offer.waitFor({ timeout: 15000 }).then(() => true, () => false);
   check(offered, "signed in, the sidebar offers Install app (the browser's install prompt)");
+  const banner = page.getByRole("region", { name: "Install the app" });
+  check((await banner.isVisible()) && (await banner.getByText("Install quirq chat").isVisible()) && (await banner.getByRole("button", { name: "Install" }).isVisible())
+    && (await banner.boundingBox()).y < 1, "signed in, a banner at the top of the chat offers to install the app");
+  await banner.evaluate((el) => Promise.all(el.getAnimations().map((x) => x.finished))); // its fade-in
   await page.screenshot({ path: `${shots}/1-install-offer.png` });
   const box = page.getByLabel("Message");
   await box.fill("Reply with just: ok");
@@ -106,17 +110,59 @@ try {
   await page.locator(".msg--assistant").first().waitFor({ timeout: 15000 });
   check(true, "back online, the chat loads again");
 
-  // An iPhone has no install prompt: the sidebar gives the steps instead.
+  // The banner: Install opens the browser's prompt; saying no there, or the X, keeps it away on this device.
+  await page.goto(app);
+  await banner.waitFor({ timeout: 15000 });
+  await page.evaluate(() => {
+    const e = new Event("beforeinstallprompt", { cancelable: true });
+    Object.assign(e, { prompt: async () => void (window.__prompted = true), userChoice: Promise.resolve({ outcome: "dismissed" }) });
+    window.dispatchEvent(e);
+  });
+  await banner.getByRole("button", { name: "Install" }).click();
+  await banner.waitFor({ state: "hidden" });
+  check(await page.evaluate(() => window.__prompted === true), "the banner's Install button opens the browser's install prompt");
+  await page.reload();
+  await offer.waitFor({ timeout: 15000 });
+  check(!(await banner.isVisible()), "after saying no to the prompt, the banner stays away on reload");
+  await page.evaluate(() => localStorage.removeItem("xo-chat:install-banner"));
+  await page.reload();
+  await banner.waitFor({ timeout: 15000 });
+  await banner.getByRole("button", { name: "Dismiss" }).click();
+  await page.reload();
+  await offer.waitFor({ timeout: 15000 });
+  check(!(await banner.isVisible()) && (await offer.isVisible()), "the X hides the banner for good; the sidebar still offers Install app");
+
+  // An iPhone has no install prompt: the banner and the sidebar give the steps instead.
   browser = await chromium.launch(launch);
-  const phone = await browser.newContext({ ...devices["iPhone 15"], storageState: await ctx.storageState() });
+  const signedIn = await ctx.storageState(); // a new device: the banner was never waved away there
+  for (const o of signedIn.origins) o.localStorage = o.localStorage.filter((x) => x.name !== "xo-chat:install-banner");
+  const phone = await browser.newContext({ ...devices["iPhone 15"], storageState: signedIn });
   const p2 = await phone.newPage();
   await setupClerkTestingToken({ page: p2 });
   await p2.goto(app);
+  const phoneBanner = p2.getByRole("region", { name: "Install the app" });
+  await phoneBanner.waitFor({ timeout: 15000 });
+  check((await phoneBanner.getByText("Add quirq chat to your Home Screen").isVisible()) && (await phoneBanner.getByText("Tap Share, then Add to Home Screen.").isVisible())
+    && (await phoneBanner.getByRole("button", { name: "Install" }).count()) === 0, "on an iPhone, the banner gives the Add to Home Screen steps");
+  check(await p2.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "on an iPhone, the banner fits the screen");
+  await phoneBanner.evaluate((el) => Promise.all(el.getAnimations().map((x) => x.finished)));
+  await p2.screenshot({ path: `${shots}/3-iphone-banner.png` });
   await p2.getByRole("button", { name: "Open sidebar" }).click();
   await p2.locator(".side-link", { hasText: "Install app" }).click();
-  check(await p2.getByText("Tap Share, then Add to Home Screen.").isVisible(), "on an iPhone, Install app shows the Add to Home Screen steps");
-  await p2.screenshot({ path: `${shots}/3-iphone-steps.png` });
+  check(await p2.locator(".side-hint", { hasText: "Tap Share, then Add to Home Screen." }).isVisible(), "on an iPhone, Install app shows the Add to Home Screen steps");
+  await p2.screenshot({ path: `${shots}/4-iphone-steps.png` });
   await phone.close();
+
+  // Opened from the Home Screen (installed), there is nothing to offer.
+  const home = await browser.newContext({ ...devices["iPhone 15"], storageState: signedIn });
+  const p3 = await home.newPage();
+  await p3.addInitScript(() => Object.defineProperty(Navigator.prototype, "standalone", { get: () => true }));
+  await setupClerkTestingToken({ page: p3 });
+  await p3.goto(app);
+  await p3.getByRole("heading", { name: "What can I help with?" }).waitFor({ timeout: 30000 });
+  await p3.waitForTimeout(1500);
+  check((await p3.getByRole("region", { name: "Install the app" }).count()) === 0, "in the installed app, no banner is shown");
+  await home.close();
 
   check(errors.length === 0, `no page errors${errors.length ? ": " + errors.join(" | ") : ""}`);
 } finally {

@@ -27,7 +27,7 @@ import {
 } from "./Icons";
 import { type ConnectorView, ConnectorsMenu, ConnectorsPanel } from "./Connectors";
 import { CopyButton, Markdown } from "./Markdown";
-import { useInstall } from "./Pwa";
+import { InstallBanner, useInstall } from "./Pwa";
 import { UsageCard, UsagePanel } from "./Usage";
 
 type UiStatus = MessageRow["status"] | "streaming";
@@ -570,6 +570,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
       <div className="scrim" onClick={() => setDrawer(false)} aria-hidden="true" />
 
       <main className="main">
+        <InstallBanner install={install} />
         <header className="bar">
           <button className="icon-btn bar-toggle" type="button" onClick={toggleSidebar} aria-label="Open sidebar" title="Open sidebar">
             <span className="only-phone">

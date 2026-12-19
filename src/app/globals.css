@@ -282,6 +282,19 @@ code { font-family: var(--mono); }
   border-radius: var(--r-lg); flex: none;
 }
 
+/* the offer to install the app, at the top of the chat column */
+.install-banner {
+  display: flex; align-items: center; gap: 12px; flex: none; min-height: 52px; padding: 8px 8px 8px 16px;
+  background: var(--surface); border-bottom: 1px solid var(--line-soft); animation: install-in .2s ease-out;
+}
+.install-banner-icon { flex: none; }
+.install-banner-text { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 8px; flex: 1; min-width: 0; margin: 0; line-height: 20px; }
+.install-banner-text b { font-weight: 600; color: var(--ink); }
+.install-banner-text span { color: var(--ink-4); }
+.install-banner .btn { flex: none; }
+.install-banner .icon-btn { flex: none; color: var(--ink-5); }
+@keyframes install-in { from { opacity: 0; transform: translateY(-4px); } }
+
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
 .thread {
   display: flex; flex-direction: column; gap: 28px;
@@ -481,6 +494,8 @@ code { font-family: var(--mono); }
   .only-phone { display: contents; }
   .only-desk { display: none; }
   .bar { padding: 0 6px; }
+  .install-banner { padding-left: 12px; gap: 10px; }
+  .install-banner-more { display: none; } /* on a phone the title and the button say enough */
   .picker { margin: 0 auto; }
   .bar-new { margin-left: 0; }
   .new-chat kbd { display: none; }
