@@ -12,6 +12,7 @@ import {
   EditIcon,
   InstallIcon,
   LightbulbIcon,
+  MicIcon,
   MenuIcon,
   MoreIcon,
   NewChatIcon,
@@ -29,6 +30,7 @@ import { type ConnectorView, ConnectorsMenu, ConnectorsPanel } from "./Connector
 import { CopyButton, Markdown } from "./Markdown";
 import { InstallBanner, useInstall } from "./Pwa";
 import { UsageCard, UsagePanel } from "./Usage";
+import { type SavedTurn, VoiceMode } from "./Voice";
 
 type UiStatus = MessageRow["status"] | "streaming";
 /** asking: waiting for the person to allow it (approvalId is the question); deciding: their answer is on its way. */
@@ -119,6 +121,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
   const [connectorsOpen, setConnectorsOpen] = useState(false);
   const install = useInstall();
   const [installSteps, setInstallSteps] = useState(false);
+  const [voice, setVoice] = useState<{ ctx: AudioContext; conversationId: string | null } | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -292,6 +295,32 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
       const row: ConversationRow = { id, title: "New chat", model: null, ...found, ...fields, updatedAt: Date.now() };
       return [row, ...list.filter((c) => c.id !== id)];
     });
+
+  function startVoice() {
+    stop();
+    // made here, in the click, so the browser lets it play sound
+    const ctx = new AudioContext({ latencyHint: "interactive" });
+    void ctx.resume();
+    setVoice({ ctx, conversationId: activeId });
+  }
+
+  const endVoice = useCallback(() => setVoice(null), []);
+
+  const voiceSaved = useCallback((t: SavedTurn) => {
+    setActiveId(t.conversationId);
+    if (window.location.pathname !== `/c/${t.conversationId}`) window.history.pushState(null, "", `/c/${t.conversationId}`);
+    setConversations((list) => {
+      const found = list.find((c) => c.id === t.conversationId);
+      const row: ConversationRow = { id: t.conversationId, title: t.title ?? found?.title ?? "New chat", model: found?.model ?? null, updatedAt: Date.now() };
+      return [row, ...list.filter((c) => c.id !== t.conversationId)];
+    });
+    setMessages((list) => [
+      ...list,
+      { key: `db${t.userMessageId}`, id: t.userMessageId, role: "user", content: t.user, reasoning: "", steps: [], status: "done" },
+      { key: `db${t.assistantMessageId}`, id: t.assistantMessageId, role: "assistant", content: t.assistant, reasoning: "", steps: [], status: t.stopped ? "stopped" : "done" },
+    ]);
+    stickRef.current = true;
+  }, []);
 
   async function run(body: Record<string, unknown>) {
     const controller = new AbortController();
@@ -689,6 +718,16 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
                   </span>
                 )}
               </span>
+              <button
+                type="button"
+                className="icon-btn voice-start"
+                onClick={startVoice}
+                disabled={streaming}
+                aria-label="Talk with voice"
+                title="Talk with voice"
+              >
+                <MicIcon size={18} />
+              </button>
               {streaming ? (
                 <button type="button" className="send send--stop" onClick={stop} aria-label="Stop answering" title="Stop (Esc)">
                   <StopIcon size={18} />
@@ -705,6 +744,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
           </p>
         </div>
       </main>
+      {voice && <VoiceMode ctx={voice.ctx} conversationId={voice.conversationId} onSaved={voiceSaved} onClose={endVoice} />}
       {usageOpen && <UsagePanel usage={usage} error={usageError} onClose={() => setUsageOpen(false)} />}
       {connectorsOpen && (
         <ConnectorsPanel connectors={connectors} setConnectors={setConnectors} reload={loadConnectors} onClose={() => setConnectorsOpen(false)} />

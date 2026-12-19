@@ -507,7 +507,7 @@ code { font-family: var(--mono); }
   .suggestions { grid-template-columns: minmax(0, 1fr); }
   .suggestions button:nth-child(n + 3) { display: none; }
   .composer-model { display: none; }
-  .composer-row .send { margin-left: auto; } /* the model's name pushed it right on wider screens */
+  .composer-row .voice-start { margin-left: auto; } /* the model's name pushed these right on wider screens */
   .fineprint { display: none; }
   .fineprint.fineprint--empty { display: block; } /* the admin notice, where a new chat has room for it */
   .row-more { opacity: 1; }
@@ -521,3 +521,36 @@ code { font-family: var(--mono); }
   .connector-row { flex-direction: column; align-items: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* Voice mode */
+.voice-start { width: 36px; height: 36px; border-radius: var(--r-pill); color: var(--ink-3); }
+.voice { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+  padding: max(24px, env(safe-area-inset-top)) 20px max(28px, env(safe-area-inset-bottom)); background: var(--sunken); animation: voice-in .18s ease-out; }
+@keyframes voice-in { from { opacity: 0; } to { opacity: 1; } }
+.voice-stage { flex: 1; width: 100%; max-width: 640px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 28px; min-height: 0; }
+.voice-orb { --level: 0; position: relative; width: 168px; height: 168px; flex: none; }
+.voice-orb i { position: absolute; inset: 0; border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #c9f29e 0%, var(--accent) 38%, #3f7d17 100%);
+  box-shadow: 0 0 calc(30px + var(--level) * 90px) rgba(var(--accent-rgb), calc(.25 + var(--level) * .45));
+  transform: scale(calc(.86 + var(--level) * .3)); transition: transform .08s linear, box-shadow .08s linear, filter .3s ease; }
+.voice-orb--connecting i, .voice-orb--error i { filter: grayscale(1) brightness(.6); }
+.voice-orb--connecting i { animation: voice-breathe 1.6s ease-in-out infinite; }
+.voice-orb--thinking i { animation: voice-breathe 1s ease-in-out infinite; }
+@keyframes voice-breathe { 50% { transform: scale(.92); opacity: .75; } }
+.voice-status { margin: 0; font-size: 15px; color: var(--ink-4); letter-spacing: .01em; }
+.voice-captions { width: 100%; min-height: 96px; max-height: 38vh; overflow-y: auto; text-align: center; font-family: var(--sans-read); }
+.voice-captions p { margin: 0 0 10px; overflow-wrap: anywhere; }
+.voice-said { color: var(--ink-5); font-size: 15px; }
+.voice-reply { color: var(--ink); font-size: 19px; line-height: 1.45; }
+.voice-hint, .voice-notice { color: var(--ink-5); font-size: 14px; }
+.voice-error { color: var(--err-ink); font-size: 15px; }
+.voice-controls { display: flex; gap: 20px; }
+.voice-btn { width: 60px; height: 60px; border-radius: 50%; border: 1px solid var(--line); background: var(--fill-2); color: var(--ink);
+  display: grid; place-items: center; cursor: pointer; }
+.voice-btn:hover:not(:disabled) { background: var(--fill-3); }
+.voice-btn:disabled { opacity: .4; cursor: default; }
+.voice-btn--on { background: var(--ink); color: var(--on-ink); }
+.voice-btn--on:hover:not(:disabled) { background: #fff; }
+.voice-btn--end { background: #b8383f; border-color: #b8383f; color: #fff; }
+.voice-btn--end:hover { background: #cc434a !important; }
+@media (prefers-reduced-motion: reduce) { .voice-orb i { transition: none; animation: none !important; } .voice { animation: none; } }

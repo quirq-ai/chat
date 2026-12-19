@@ -106,3 +106,9 @@ export function QuirqWordmark({ height = 18, className }: { height?: number; cla
     </svg>
   );
 }
+export const MicIcon = (p: P) => (
+  <Stroke {...p} at="7 3.5" d="M5 0 C6.657 0 8 1.343 8 3 L8 8 C8 9.657 6.657 11 5 11 C3.343 11 2 9.657 2 8 L2 3 C2 1.343 3.343 0 5 0 Z M0 8 C0 10.761 2.239 13 5 13 C7.761 13 10 10.761 10 8 M5 13 L5 17" />
+);
+export const MicOffIcon = (p: P) => (
+  <Stroke {...p} at="7 3.5" d="M5 0 C6.657 0 8 1.343 8 3 L8 8 C8 9.657 6.657 11 5 11 C3.343 11 2 9.657 2 8 L2 3 C2 1.343 3.343 0 5 0 Z M0 8 C0 10.761 2.239 13 5 13 C7.761 13 10 10.761 10 8 M5 13 L5 17 M-2 0.5 L12 16.5" />
+);
