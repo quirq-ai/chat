@@ -57,6 +57,11 @@ export async function errorOf(res: Response): Promise<GatewayError> {
   return new GatewayError(res.status, message || `The inference API answered ${res.status}.`);
 }
 
+// The gateway also lists its speech and embedding models (whisper, kokoro, ...). They can't chat, so the app
+// never offers them and never sends a chat to one.
+const NOT_CHAT = /whisper|kokoro|piper|parakeet|tts|transcri|speech|embed|rerank/i;
+export const isChatModel = (id: string) => !NOT_CHAT.test(id);
+
 let modelCache: { at: number; ids: string[] } | null = null;
 
 export async function listModels(key: string): Promise<string[]> {
@@ -64,7 +69,7 @@ export async function listModels(key: string): Promise<string[]> {
   const res = await gatewayFetch(key, "/models", { signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw await errorOf(res);
   const body = (await res.json()) as { data?: { id: string }[] };
-  const ids = (body.data ?? []).map((m) => m.id);
+  const ids = (body.data ?? []).map((m) => m.id).filter(isChatModel);
   modelCache = { at: Date.now(), ids };
   return ids;
 }

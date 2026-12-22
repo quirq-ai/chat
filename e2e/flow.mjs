@@ -49,6 +49,15 @@ try {
   check(before.tokensUsed === 0 && before.tokensLimit > 0 && before.tokensLeft === before.tokensLimit, "a new user starts with nothing used and the whole limit left");
   await page.waitForFunction(() => document.querySelector(".composer-model")?.textContent?.length > 0, null, { timeout: 15000 });
   await page.screenshot({ path: `${shots}/2-empty.png` });
+  const listed = await (await page.request.get(`${app}/api/models`)).json();
+  console.log(`  models offered: ${listed.models.join(", ")}`);
+  check(listed.models.length > 0 && !listed.models.some((m) => /whisper|kokoro|tts|transcri|embed/i.test(m)) && !/whisper|kokoro/i.test(listed.default ?? ""),
+    "only chat models are offered: no speech or embedding models");
+  await page.locator(".picker-btn").click();
+  const items = await page.locator('.menu[role="listbox"] li').allInnerTexts();
+  console.log(`  model menu: ${items.join(", ")}`);
+  check(items.length > 0 && !items.some((t) => /whisper|kokoro/i.test(t)), "the model menu shows no speech models");
+  await page.locator(".picker-btn").click();
 
   const box = page.getByLabel("Message");
   const ask = async (text) => {

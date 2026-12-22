@@ -31,7 +31,7 @@ import {
   type ToolCallRecord,
 } from "@/lib/db";
 import { keyFor } from "@/lib/key";
-import { type ChatMessage, errorOf, gatewayFetch, listModels, markNoTools, supportsTools, titleFor } from "@/lib/inference";
+import { type ChatMessage, errorOf, gatewayFetch, isChatModel, listModels, markNoTools, supportsTools, titleFor } from "@/lib/inference";
 import { labelFor, runTool, toolSpecs, validZone } from "@/lib/tools";
 
 const MAX_QUESTION = 100_000;
@@ -68,7 +68,7 @@ export async function POST(req: Request) {
   let model: string;
   try {
     key = await keyFor(userId);
-    model = typeof body.model === "string" && body.model ? body.model : await defaultModel(key);
+    model = typeof body.model === "string" && body.model && isChatModel(body.model) ? body.model : await defaultModel(key);
   } catch (e) {
     return Response.json({ error: `Could not get your inference key: ${(e as Error).message}` }, { status: 502 });
   }
