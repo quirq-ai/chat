@@ -3,21 +3,33 @@
 // (straight from the browser, with a one-minute single-use secret from /api/voice/session). The
 // server decides when you have finished talking, answers with Qwen4 and speaks the answer back
 // sentence by sentence. Talk over it to interrupt. Each exchange is saved in the chat as text.
+//
+// Video: turn on the camera (or share the screen, on a computer) and quirq sees it while you talk.
+// The view is sent as a small JPEG about once a second (twice while you speak, and only when it
+// changed, but at least every 4 s); the gateway puts the newest one with each question you ask, so
+// the answer is about what the camera shows as you ask it. Pictures are not saved: the chat only
+// notes that the camera or screen was on.
 import { useEffect, useRef, useState } from "react";
-import { CloseIcon, MicIcon, MicOffIcon } from "./Icons";
+import type { Shown } from "@/lib/db";
+import { CameraIcon, CameraOffIcon, CloseIcon, FlipCameraIcon, MicIcon, MicOffIcon, ScreenShareIcon } from "./Icons";
 
 type Phase = "connecting" | "listening" | "hearing" | "thinking" | "speaking" | "error";
+type Video = "camera" | "screen" | null;
 export type SavedTurn = {
   conversationId: string;
   title: string | null;
   user: string;
   assistant: string;
   stopped: boolean;
+  shown: Shown;
   userMessageId: number;
   assistantMessageId: number;
 };
 
 const OUT_RATE = 24000;
+// pictures of the camera or screen sent to the model: longest side in pixels, JPEG quality
+const FRAME = { camera: { max: 768, quality: 0.7 }, screen: { max: 1280, quality: 0.8 } };
+const coarse = () => typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)").matches;
 const LABEL: Record<Phase, string> = {
   connecting: "Connecting…",
   listening: "Listening",
@@ -45,6 +57,14 @@ export function VoiceMode({
   const [said, setSaid] = useState("");
   const [reply, setReply] = useState("");
   const mutedRef = useRef(false);
+  const [video, setVideo] = useState<Video>(null);
+  // phones start with the back camera, to show things; computers with their webcam
+  const [facing, setFacing] = useState<"user" | "environment">(() => (coarse() ? "environment" : "user"));
+  const [canFlip, setCanFlip] = useState(false);
+  const canShare = typeof navigator !== "undefined" && typeof navigator.mediaDevices?.getDisplayMedia === "function" && !coarse();
+  const wsRef = useRef<WebSocket | null>(null);
+  const phaseRef = useRef<Phase>("connecting");
+  const videoRef = useRef<HTMLVideoElement>(null);
   const orbRef = useRef<HTMLDivElement>(null);
   const savedRef = useRef(onSaved);
   savedRef.current = onSaved;
@@ -58,6 +78,7 @@ export function VoiceMode({
     const go = (p: Phase) => {
       if (phaseNow === "error") return;
       phaseNow = p;
+      phaseRef.current = p;
       setPhase(p);
     };
     const fail = (message: string) => {
@@ -118,7 +139,7 @@ export function VoiceMode({
     };
 
     // ---- what each reply was, to save it when it ends
-    const turns = new Map<string, { user: string; text: string; saved: boolean }>();
+    const turns = new Map<string, { user: string; text: string; saved: boolean; shown: Shown }>();
     let chain: Promise<unknown> = Promise.resolve();
     let convId = conversationId;
     const save = (id: string, assistant: string, stopped: boolean) => {
@@ -130,12 +151,12 @@ export function VoiceMode({
           const res = await fetch("/api/voice/turn", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ conversationId: convId, user: t.user, assistant, stopped }),
+            body: JSON.stringify({ conversationId: convId, user: t.user, assistant, stopped, shown: t.shown }),
           });
           if (!res.ok) return;
           const body = (await res.json()) as Omit<SavedTurn, "user" | "assistant" | "stopped">;
           convId = body.conversationId;
-          savedRef.current({ ...body, user: t.user, assistant, stopped });
+          savedRef.current({ ...body, user: t.user, assistant, stopped, shown: t.shown });
         } catch {
           /* the next exchange still works; this one is just not in the chat */
         }
@@ -158,12 +179,16 @@ export function VoiceMode({
         case "input_audio.speech_stopped":
           go("thinking");
           break;
-        case "transcript":
-          turns.set(id, { user: String(ev.text || ""), text: "", saved: false });
+        case "transcript": {
+          // the picture that went with these words, if the camera or screen was on
+          const source = (ev.image as { source?: unknown } | undefined)?.source;
+          const shown: Shown = source === "camera" || source === "screen" ? source : "";
+          turns.set(id, { user: String(ev.text || ""), text: "", saved: false, shown });
           setSaid(String(ev.text || ""));
           setReply("");
           setNotice(null);
           break;
+        }
         case "response.text.delta": {
           const t = turns.get(id);
           if (t && id !== dropping) {
@@ -236,6 +261,7 @@ export function VoiceMode({
         if (!res.ok || !session.url || !session.clientSecret) return fail(session.error || "Voice is not available right now.");
         if (closed) return;
         ws = new WebSocket(`${session.url}?client_secret=${encodeURIComponent(session.clientSecret)}`);
+        wsRef.current = ws;
         ws.binaryType = "arraybuffer";
         ws.onmessage = (m) => {
           if (typeof m.data === "string") onEvent(JSON.parse(m.data));
@@ -264,12 +290,90 @@ export function VoiceMode({
     return () => {
       closed = true;
       cancelAnimationFrame(frame);
+      wsRef.current = null;
       ws?.close();
       stopPlayback();
       stream?.getTracks().forEach((t) => t.stop());
       void ctx.close();
     };
   }, [ctx, conversationId]);
+
+  // ---- the camera or the shared screen: show it here and send the model a picture of it
+  useEffect(() => {
+    if (!video) return;
+    const kind = video;
+    let stopped = false;
+    let stream: MediaStream | null = null;
+    let timer = 0;
+    let count = 0;
+    let lastSentAt = 0;
+    let last: Uint8ClampedArray | null = null;
+    const canvas = document.createElement("canvas");
+    const tiny = document.createElement("canvas"); // 32 x 18, to tell whether the view changed
+    tiny.width = 32;
+    tiny.height = 18;
+    const send = () => {
+      if (stopped) return;
+      // twice a second while you talk, so the picture is fresh when your question ends
+      timer = window.setTimeout(send, phaseRef.current === "hearing" ? 500 : 1000);
+      const ws = wsRef.current;
+      const el = videoRef.current;
+      if (!ws || ws.readyState !== WebSocket.OPEN || !el || !el.videoWidth || ws.bufferedAmount > 1_000_000) return;
+      const t = tiny.getContext("2d", { willReadFrequently: true });
+      if (!t) return;
+      t.drawImage(el, 0, 0, 32, 18);
+      const px = t.getImageData(0, 0, 32, 18).data;
+      const now = Date.now();
+      if (last && now - lastSentAt < 4000) {
+        let diff = 0;
+        for (let i = 0; i < px.length; i += 4) diff += Math.abs(px[i] - last[i]) + Math.abs(px[i + 1] - last[i + 1]) + Math.abs(px[i + 2] - last[i + 2]);
+        if (diff / (32 * 18 * 3) < 2) return; // the same view: the model already has it
+      }
+      last = px;
+      lastSentAt = now;
+      const { max, quality } = FRAME[kind];
+      const scale = Math.min(1, max / Math.max(el.videoWidth, el.videoHeight));
+      canvas.width = Math.round(el.videoWidth * scale);
+      canvas.height = Math.round(el.videoHeight * scale);
+      canvas.getContext("2d")?.drawImage(el, 0, 0, canvas.width, canvas.height);
+      ws.send(JSON.stringify({ type: "input_image", image: canvas.toDataURL("image/jpeg", quality), source: kind, id: String(++count) }));
+    };
+    (async () => {
+      try {
+        stream =
+          kind === "camera"
+            ? await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } } })
+            : await navigator.mediaDevices.getDisplayMedia({ audio: false, video: { frameRate: 5 } });
+      } catch {
+        if (stopped) return;
+        setVideo(null);
+        setNotice(kind === "camera" ? "Allow the camera for this site to show quirq what you see." : "The screen was not shared.");
+        return;
+      }
+      if (stopped) return stream.getTracks().forEach((tr) => tr.stop());
+      // the browser's own "Stop sharing" button, or the camera going away
+      stream.getVideoTracks()[0]?.addEventListener("ended", () => setVideo((v) => (v === kind ? null : v)));
+      const el = videoRef.current;
+      if (el) {
+        el.srcObject = stream;
+        await el.play().catch(() => {});
+      }
+      if (kind === "camera")
+        navigator.mediaDevices
+          .enumerateDevices()
+          .then((ds) => !stopped && setCanFlip(ds.filter((d) => d.kind === "videoinput").length > 1))
+          .catch(() => {});
+      send();
+    })();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      stream?.getTracks().forEach((tr) => tr.stop());
+      if (videoRef.current) videoRef.current.srcObject = null;
+      const ws = wsRef.current;
+      if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "input_image.clear" }));
+    };
+  }, [video, facing]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -278,8 +382,17 @@ export function VoiceMode({
   }, [onClose]);
 
   return (
-    <div className="voice" role="dialog" aria-modal="true" aria-label="Voice mode">
+    <div className={`voice${video ? " voice--video" : ""}`} role="dialog" aria-modal="true" aria-label="Voice mode">
       <div className="voice-stage">
+        {video && (
+          <div className={`voice-view voice-view--${video}${video === "camera" && facing === "user" ? " voice-view--mirror" : ""}`}>
+            <video ref={videoRef} playsInline muted autoPlay aria-label={video === "camera" ? "Your camera" : "Your shared screen"} />
+            <span className="voice-tag">
+              <i aria-hidden="true" />
+              {video === "camera" ? "quirq can see your camera" : "quirq can see your screen"}
+            </span>
+          </div>
+        )}
         <div ref={orbRef} className={`voice-orb voice-orb--${phase}`} aria-hidden="true">
           <i />
         </div>
@@ -294,12 +407,51 @@ export function VoiceMode({
               {said && <p className="voice-said">{said}</p>}
               {reply && <p className="voice-reply">{reply}</p>}
               {notice && <p className="voice-notice">{notice}</p>}
-              {!said && !reply && phase === "listening" && <p className="voice-hint">Say something. quirq answers when you pause.</p>}
+              {!said && !reply && phase === "listening" && (
+                <p className="voice-hint">
+                  {video ? "Ask about what you're showing. quirq answers when you pause." : "Say something. quirq answers when you pause."}
+                </p>
+              )}
             </>
           )}
         </div>
       </div>
       <div className="voice-controls">
+        <button
+          type="button"
+          className={`voice-btn${video === "camera" ? " voice-btn--on" : ""}`}
+          aria-pressed={video === "camera"}
+          aria-label={video === "camera" ? "Turn camera off" : "Turn camera on"}
+          title={video === "camera" ? "Turn camera off" : "Show quirq your camera"}
+          onClick={() => setVideo((v) => (v === "camera" ? null : "camera"))}
+          disabled={phase === "error"}
+        >
+          {video === "camera" ? <CameraOffIcon size={22} /> : <CameraIcon size={22} />}
+        </button>
+        {video === "camera" && canFlip && (
+          <button
+            type="button"
+            className="voice-btn"
+            aria-label="Switch camera"
+            title="Switch camera"
+            onClick={() => setFacing((f) => (f === "user" ? "environment" : "user"))}
+          >
+            <FlipCameraIcon size={22} />
+          </button>
+        )}
+        {canShare && (
+          <button
+            type="button"
+            className={`voice-btn${video === "screen" ? " voice-btn--on" : ""}`}
+            aria-pressed={video === "screen"}
+            aria-label={video === "screen" ? "Stop sharing screen" : "Share screen"}
+            title={video === "screen" ? "Stop sharing screen" : "Show quirq your screen"}
+            onClick={() => setVideo((v) => (v === "screen" ? null : "screen"))}
+            disabled={phase === "error"}
+          >
+            <ScreenShareIcon size={22} />
+          </button>
+        )}
         <button
           type="button"
           className={`voice-btn${muted ? " voice-btn--on" : ""}`}

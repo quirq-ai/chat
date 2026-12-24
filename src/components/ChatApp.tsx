@@ -1,11 +1,12 @@
 "use client";
 import { UserButton } from "@clerk/nextjs";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Approval, Conversation, ConversationRow, MessageRow, Step, ToolCallRecord } from "@/lib/db";
+import type { Approval, Conversation, ConversationRow, MessageRow, Shown, Step, ToolCallRecord } from "@/lib/db";
 import type { Usage } from "@/lib/inference";
 import {
   AlertIcon,
   ArrowDownIcon,
+  CameraIcon,
   ChevronDownIcon,
   CloseIcon,
   DeleteIcon,
@@ -18,6 +19,7 @@ import {
   NewChatIcon,
   PlugIcon,
   RetryIcon,
+  ScreenShareIcon,
   SendIcon,
   SidebarIcon,
   QuirqIcon,
@@ -48,6 +50,8 @@ type UiMessage = {
   error?: string;
   /** While the answer waits out the plan's per-minute limit. */
   notice?: string;
+  /** Asked in voice mode with the camera on or the screen shared. */
+  shown?: Shown;
 };
 type Props = {
   conversations: ConversationRow[];
@@ -316,7 +320,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
     });
     setMessages((list) => [
       ...list,
-      { key: `db${t.userMessageId}`, id: t.userMessageId, role: "user", content: t.user, reasoning: "", steps: [], status: "done" },
+      { key: `db${t.userMessageId}`, id: t.userMessageId, role: "user", content: t.user, reasoning: "", steps: [], status: "done", shown: t.shown },
       { key: `db${t.assistantMessageId}`, id: t.assistantMessageId, role: "assistant", content: t.assistant, reasoning: "", steps: [], status: t.stopped ? "stopped" : "done" },
     ]);
     stickRef.current = true;
@@ -636,6 +640,12 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
               {messages.map((m, i) =>
                 m.role === "user" ? (
                   <div key={m.key} className="msg msg--user">
+                    {m.shown && (
+                      <span className="msg-shown">
+                        {m.shown === "camera" ? <CameraIcon size={14} /> : <ScreenShareIcon size={14} />}
+                        {m.shown === "camera" ? "Asked with the camera on" : "Asked while sharing the screen"}
+                      </span>
+                    )}
                     <div className="bubble">{m.content}</div>
                   </div>
                 ) : (

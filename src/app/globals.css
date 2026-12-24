@@ -302,7 +302,8 @@ code { font-family: var(--mono); }
 }
 .thread-loading { color: var(--ink-5); text-align: center; padding: 40px 0; }
 
-.msg--user { display: flex; justify-content: flex-end; }
+.msg--user { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
+.msg-shown { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-5); padding-right: 6px; }
 .bubble {
   max-width: min(75%, 620px); padding: 10px 16px; border-radius: 20px;
   background: var(--bubble); color: var(--ink);
@@ -553,4 +554,18 @@ code { font-family: var(--mono); }
 .voice-btn--on:hover:not(:disabled) { background: #fff; }
 .voice-btn--end { background: #b8383f; border-color: #b8383f; color: #fff; }
 .voice-btn--end:hover { background: #cc434a !important; }
+/* video: the camera or shared screen fills the stage; the orb and captions shrink below it */
+.voice--video .voice-stage { max-width: 960px; gap: 14px; justify-content: flex-start; }
+.voice--video .voice-orb { width: 56px; height: 56px; }
+.voice--video .voice-captions { min-height: 48px; max-height: 22vh; }
+.voice--video .voice-reply { font-size: 17px; }
+.voice-view { position: relative; width: 100%; flex: 1 1 0; min-height: 160px; border-radius: 20px; overflow: hidden; background: #000;
+  border: 1px solid var(--line); }
+.voice-view video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.voice-view--screen video { object-fit: contain; }
+.voice-view--mirror video { transform: scaleX(-1); } /* the front camera shows you as a mirror; the model gets it unmirrored */
+.voice-tag { position: absolute; top: 12px; left: 12px; display: inline-flex; align-items: center; gap: 7px; padding: 5px 11px;
+  border-radius: var(--r-pill); background: rgba(0, 0, 0, .6); color: #fff; font-size: 12px; backdrop-filter: blur(6px); }
+.voice-tag i { width: 7px; height: 7px; border-radius: 50%; background: #e5484d; animation: voice-breathe 1.6s ease-in-out infinite; }
+@media (max-width: 420px) { .voice-controls { gap: 12px; } .voice-btn { width: 54px; height: 54px; } }
 @media (prefers-reduced-motion: reduce) { .voice-orb i { transition: none; animation: none !important; } .voice { animation: none; } }

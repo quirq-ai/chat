@@ -112,3 +112,15 @@ export const MicIcon = (p: P) => (
 export const MicOffIcon = (p: P) => (
   <Stroke {...p} at="7 3.5" d="M5 0 C6.657 0 8 1.343 8 3 L8 8 C8 9.657 6.657 11 5 11 C3.343 11 2 9.657 2 8 L2 3 C2 1.343 3.343 0 5 0 Z M0 8 C0 10.761 2.239 13 5 13 C7.761 13 10 10.761 10 8 M5 13 L5 17 M-2 0.5 L12 16.5" />
 );
+// A video camera, with a slash when off (Lucide's "video" / "video-off", ISC).
+const CAMERA = "M16 13 L21.223 16.482 A0.5 0.5 0 0 0 22 16.066 V7.87 A0.5 0.5 0 0 0 21.248 7.438 L16 10.5 M4 6 H14 A2 2 0 0 1 16 8 V16 A2 2 0 0 1 14 18 H4 A2 2 0 0 1 2 16 V8 A2 2 0 0 1 4 6 Z";
+export const CameraIcon = (p: P) => <Stroke {...p} at="0 0" d={CAMERA} />;
+export const CameraOffIcon = (p: P) => <Stroke {...p} at="0 0" d={`${CAMERA} M2 2 L22 22`} />;
+// A screen with an arrow up out of it, for sharing the screen (Lucide's "monitor-up", ISC).
+export const ScreenShareIcon = (p: P) => (
+  <Stroke {...p} at="0 0" d="M9 10 L12 7 L15 10 M12 13 V7 M4 3 H20 A2 2 0 0 1 22 5 V15 A2 2 0 0 1 20 17 H4 A2 2 0 0 1 2 15 V5 A2 2 0 0 1 4 3 Z M12 17 V21 M8 21 H16" />
+);
+// Two arrows around a lens, for switching between the front and back camera (Lucide's "switch-camera", ISC).
+export const FlipCameraIcon = (p: P) => (
+  <Stroke {...p} at="0 0" d="M11 19 H4 A2 2 0 0 1 2 17 V7 A2 2 0 0 1 4 5 H9 M13 5 H20 A2 2 0 0 1 22 7 V17 A2 2 0 0 1 20 19 H15 M15 12 A3 3 0 1 1 9 12 A3 3 0 1 1 15 12 Z M18 22 L15 19 L18 16 M6 2 L9 5 L6 8" />
+);

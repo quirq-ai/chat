@@ -189,6 +189,12 @@ it, that its cache holds only the offline page, the offline page itself, the ins
 button, and that a no or its X keeps it away), the steps shown on an iPhone, and that the installed app
 shows no banner. Run it against a production build: `node --env-file=.env.local e2e/pwa.mjs http://localhost:3210`.
 
+`e2e/video.mjs` checks video in voice mode: Chromium plays an MJPEG file as its camera and a WAV as its
+microphone, and the spoken questions must be answered from what the camera shows. It also checks
+screen sharing, that turning the camera off clears the picture, that the chat notes "Asked with the
+camera on" without keeping pictures, and that ending voice mode stops the camera. It needs a gateway
+with `input_image` in /v1/realtime. Run: `node --env-file=.env.local e2e/video.mjs <app url> <mic.wav> <camera.mjpeg>`.
+
 `e2e/connectors.mjs` checks connectors with throwaway users: DeepWiki (a public server whose tools
 ask first: allow once, deny, always allow), a per-tool Off, Linear's OAuth sign-in starting with this
 app's callback and PKCE, refused addresses (internal, plain http, credentials in the URL), switching

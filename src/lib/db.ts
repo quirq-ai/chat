@@ -7,6 +7,8 @@ import { randomUUID } from "node:crypto";
 
 export type Role = "user" | "assistant";
 export type Status = "done" | "stopped" | "error";
+/** What the user was showing quirq as they asked, in voice mode: their camera, their screen, or nothing. */
+export type Shown = "" | "camera" | "screen";
 export type ConversationRow = { id: string; title: string; model: string | null; updatedAt: number };
 /**
  * One tool call in an answer: what the model asked for and what it got back. A connector's tool also
@@ -34,6 +36,7 @@ export type MessageRow = {
   model: string | null;
   status: Status;
   steps: Step[];
+  shown: Shown;
 };
 export type Conversation = ConversationRow & { messages: MessageRow[] };
 
@@ -80,6 +83,8 @@ function open(): DatabaseSync {
   // Added with tool calling: the tool rounds of an answer, as JSON (Step[]).
   const columns = d.prepare("PRAGMA table_info(messages)").all() as { name: string }[];
   if (!columns.some((c) => c.name === "steps")) d.exec("ALTER TABLE messages ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'");
+  // Added with video in voice mode: 'camera' or 'screen' when the user asked while showing it (no pictures are kept).
+  if (!columns.some((c) => c.name === "shown")) d.exec("ALTER TABLE messages ADD COLUMN shown TEXT NOT NULL DEFAULT ''");
   // Connectors: MCP servers a user added (lib/connectors). `secret` is sealed (lib/secrets): a key, or
   // OAuth tokens and the client registration. `tools` is the server's tool list as last read.
   d.exec(`
@@ -136,7 +141,7 @@ export function getConversation(userId: string, id: string): Conversation | null
     .get(id, userId) as ConversationRow | undefined;
   if (!conv) return null;
   const rows = plain<Omit<MessageRow, "steps"> & { steps: string }>(
-    d.prepare("SELECT id, role, content, reasoning, model, status, steps FROM messages WHERE conversation_id = ? ORDER BY id").all(id),
+    d.prepare("SELECT id, role, content, reasoning, model, status, steps, shown FROM messages WHERE conversation_id = ? ORDER BY id").all(id),
   );
   return { ...conv, messages: rows.map((m) => ({ ...m, steps: parseSteps(m.steps) })) };
 }
@@ -163,15 +168,15 @@ export function deleteConversation(userId: string, id: string): boolean {
 /** Adds a message to a conversation the caller has already checked belongs to the user. */
 export function addMessage(
   conversationId: string,
-  m: { role: Role; content: string; reasoning?: string; model?: string | null; status?: Status; steps?: Step[] },
+  m: { role: Role; content: string; reasoning?: string; model?: string | null; status?: Status; steps?: Step[]; shown?: Shown },
 ): number {
   const d = open();
   const now = Date.now();
   const r = d
     .prepare(
-      "INSERT INTO messages (conversation_id, role, content, reasoning, model, status, steps, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO messages (conversation_id, role, content, reasoning, model, status, steps, shown, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-    .run(conversationId, m.role, m.content, m.reasoning ?? "", m.model ?? null, m.status ?? "done", JSON.stringify(m.steps ?? []), now);
+    .run(conversationId, m.role, m.content, m.reasoning ?? "", m.model ?? null, m.status ?? "done", JSON.stringify(m.steps ?? []), m.shown ?? "", now);
   d.prepare("UPDATE conversations SET updated_at = ?, model = COALESCE(?, model) WHERE id = ?").run(now, m.model ?? null, conversationId);
   return Number(r.lastInsertRowid);
 }
@@ -234,7 +239,7 @@ export function adminConversation(id: string): (AdminConversationRow & { message
   if (!conv) return null;
   const rows = plain<Omit<AdminMessageRow, "steps"> & { steps: string }>(
     open()
-      .prepare("SELECT id, role, content, reasoning, model, status, steps, created_at AS createdAt FROM messages WHERE conversation_id = ? ORDER BY id")
+      .prepare("SELECT id, role, content, reasoning, model, status, steps, shown, created_at AS createdAt FROM messages WHERE conversation_id = ? ORDER BY id")
       .all(id),
   );
   return { ...conv, messageList: rows.map((m) => ({ ...m, steps: parseSteps(m.steps) })) };
