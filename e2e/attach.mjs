@@ -23,6 +23,7 @@ process.env.CLERK_PUBLISHABLE_KEY = process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KE
 const bapi = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
 const stamp = Date.now().toString(36);
 let fails = 0;
+let finished = false;
 const check = (ok, what) => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${what}`);
   if (!ok) (process.exitCode = 1), fails++;
@@ -206,7 +207,7 @@ try {
   deletes.length = 0;
   // and the server takes a body over Next's default 10 MB (a clip sent as it is can be up to 25 MB)
   const raw = readFileSync(file("big.mp4"));
-  const direct = await page.request.post(`${app}/api/uploads`, { multipart: { file: { name: "big.mp4", mimeType: "video/mp4", buffer: raw }, name: "big.mp4", duration: "30" } });
+  const direct = await page.request.post(`${app}/api/uploads`, { multipart: { file: { name: "big.mp4", mimeType: "video/mp4", buffer: raw }, name: "big.mp4", duration: "30" }, timeout: 120000 });
   const directBody = await direct.json().catch(() => ({}));
   check(direct.status() === 200 && directBody.attachment?.bytes === raw.length, `a ${(raw.length / 1048576).toFixed(0)} MB upload arrives whole`);
   if (directBody.attachment) await page.request.delete(`${app}/api/uploads/${directBody.attachment.id}`);
@@ -236,6 +237,7 @@ try {
   check(del.ok() && after.status() === 404 && afterClip.status() === 404, "deleting the chat deletes its photo and clip");
   await page.request.delete(`${app}/api/conversations/${chat2}`);
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
+  finished = true;
 } finally {
   await browser?.close();
   for (const u of users) {
@@ -243,5 +245,5 @@ try {
     await bapi.users.deleteUser(u.id);
   }
   console.log(`throwaway users' keys revoked and users deleted (${users.length})`);
-  console.log(fails ? `${fails} FAILED` : "ALL PASS");
+  console.log(!finished ? "STOPPED EARLY: not every check ran" : fails ? `${fails} FAILED` : "ALL PASS");
 }

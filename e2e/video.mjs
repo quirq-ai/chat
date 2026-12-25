@@ -22,6 +22,7 @@ const bapi = createClerkClient({ secretKey: process.env.CLERK_SECRET_KEY });
 const stamp = Date.now().toString(36);
 const email = `xo-chat-e2e-${stamp}+clerk_test@example.com`;
 let fails = 0;
+let finished = false;
 const check = (ok, what) => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${what}`);
   if (!ok) (process.exitCode = 1), fails++;
@@ -179,10 +180,11 @@ try {
   await p2.getByRole("button", { name: "End voice mode" }).click();
   await phone.close();
   check(errors.length === 0, `no page errors${errors.length ? `: ${errors.join(" | ")}` : ""}`);
+  finished = true;
 } finally {
   await browser?.close();
   for (const k of await liveKeys(user.id)) await bapi.apiKeys.revoke({ apiKeyId: k.id, revocationReason: "xo-chat e2e cleanup" });
   await bapi.users.deleteUser(user.id);
   console.log("throwaway user's keys revoked and user deleted");
-  console.log(fails ? `${fails} FAILED` : "ALL PASS");
+  console.log(!finished ? "STOPPED EARLY: not every check ran" : fails ? `${fails} FAILED` : "ALL PASS");
 }
