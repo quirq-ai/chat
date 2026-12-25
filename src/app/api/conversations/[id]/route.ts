@@ -1,5 +1,6 @@
 import { auth } from "@clerk/nextjs/server";
-import { deleteConversation, getConversation, renameConversation } from "@/lib/db";
+import { deleteConversationAndFiles } from "@/lib/attachments";
+import { getConversation, renameConversation } from "@/lib/db";
 
 type Ctx = { params: Promise<{ id: string }> };
 const unauthorized = () => Response.json({ error: "Sign in first." }, { status: 401 });
@@ -24,5 +25,5 @@ export async function PATCH(req: Request, { params }: Ctx) {
 export async function DELETE(_req: Request, { params }: Ctx) {
   const { userId } = await auth();
   if (!userId) return unauthorized();
-  return deleteConversation(userId, (await params).id) ? Response.json({ ok: true }) : notFound();
+  return (await deleteConversationAndFiles(userId, (await params).id)) ? Response.json({ ok: true }) : notFound();
 }

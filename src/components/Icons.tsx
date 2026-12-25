@@ -124,3 +124,15 @@ export const ScreenShareIcon = (p: P) => (
 export const FlipCameraIcon = (p: P) => (
   <Stroke {...p} at="0 0" d="M11 19 H4 A2 2 0 0 1 2 17 V7 A2 2 0 0 1 4 5 H9 M13 5 H20 A2 2 0 0 1 22 7 V17 A2 2 0 0 1 20 19 H15 M15 12 A3 3 0 1 1 9 12 A3 3 0 1 1 15 12 Z M18 22 L15 19 L18 16 M6 2 L9 5 L6 8" />
 );
+// A paper clip, for adding photos and clips to a message (Lucide's "paperclip", ISC).
+export const PaperclipIcon = (p: P) => (
+  <Stroke {...p} at="0 0" d="M16 6 L7.586 14.586 A2 2 0 0 0 10.415 17.415 L18.829 8.829 A4 4 0 1 0 13.172 3.172 L4.793 11.723 A6 6 0 1 0 13.278 20.208 L21.657 11.657" />
+);
+// A play triangle, filled, for clips.
+export function PlayIcon({ size = 18, className }: P) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <path d="M7 4.5 L19.5 12 L7 19.5 Z" fill="currentColor" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
+    </svg>
+  );
+}

@@ -9,6 +9,25 @@ export type Role = "user" | "assistant";
 export type Status = "done" | "stopped" | "error";
 /** What the user was showing quirq as they asked, in voice mode: their camera, their screen, or nothing. */
 export type Shown = "" | "camera" | "screen";
+export type AttachmentKind = "image" | "video";
+/**
+ * A photo or clip the user sent with a message (lib/attachments keeps the file). duration and fullDuration are
+ * seconds, for clips: fullDuration is the length of the video it was cut from, when it was longer.
+ */
+export type Attachment = {
+  id: string;
+  kind: AttachmentKind;
+  mime: string;
+  name: string;
+  bytes: number;
+  width: number;
+  height: number;
+  duration: number;
+  fullDuration: number;
+  poster: boolean;
+  /** For clips: whether speech in it was written down for the model. */
+  transcribed: boolean;
+};
 export type ConversationRow = { id: string; title: string; model: string | null; updatedAt: number };
 /**
  * One tool call in an answer: what the model asked for and what it got back. A connector's tool also
@@ -37,6 +56,7 @@ export type MessageRow = {
   status: Status;
   steps: Step[];
   shown: Shown;
+  attachments: Attachment[];
 };
 export type Conversation = ConversationRow & { messages: MessageRow[] };
 
@@ -85,6 +105,30 @@ function open(): DatabaseSync {
   if (!columns.some((c) => c.name === "steps")) d.exec("ALTER TABLE messages ADD COLUMN steps TEXT NOT NULL DEFAULT '[]'");
   // Added with video in voice mode: 'camera' or 'screen' when the user asked while showing it (no pictures are kept).
   if (!columns.some((c) => c.name === "shown")) d.exec("ALTER TABLE messages ADD COLUMN shown TEXT NOT NULL DEFAULT ''");
+  // Photos and clips sent with a message. A row is made when the file is uploaded (message_id NULL) and
+  // joined to its message when that is sent. Files live in DATA_DIR/uploads (lib/attachments).
+  // transcript: for clips, the speech in it with timestamps ('' none heard; NULL not written down).
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS attachments (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL DEFAULT 0,
+      kind TEXT NOT NULL,
+      mime TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      bytes INTEGER NOT NULL,
+      width INTEGER NOT NULL DEFAULT 0,
+      height INTEGER NOT NULL DEFAULT 0,
+      duration REAL NOT NULL DEFAULT 0,
+      full_duration REAL NOT NULL DEFAULT 0,
+      poster INTEGER NOT NULL DEFAULT 0,
+      transcript TEXT,
+      created_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS attachments_by_message ON attachments (message_id, position);
+    CREATE INDEX IF NOT EXISTS attachments_by_user ON attachments (user_id, created_at);
+  `);
   // Connectors: MCP servers a user added (lib/connectors). `secret` is sealed (lib/secrets): a key, or
   // OAuth tokens and the client registration. `tools` is the server's tool list as last read.
   d.exec(`
@@ -140,10 +184,33 @@ export function getConversation(userId: string, id: string): Conversation | null
     .prepare("SELECT id, title, model, updated_at AS updatedAt FROM conversations WHERE id = ? AND user_id = ?")
     .get(id, userId) as ConversationRow | undefined;
   if (!conv) return null;
-  const rows = plain<Omit<MessageRow, "steps"> & { steps: string }>(
+  const rows = plain<Omit<MessageRow, "steps" | "attachments"> & { steps: string }>(
     d.prepare("SELECT id, role, content, reasoning, model, status, steps, shown FROM messages WHERE conversation_id = ? ORDER BY id").all(id),
   );
-  return { ...conv, messages: rows.map((m) => ({ ...m, steps: parseSteps(m.steps) })) };
+  const media = attachmentsOf(id);
+  return { ...conv, messages: rows.map((m) => ({ ...m, steps: parseSteps(m.steps), attachments: media.get(m.id) ?? [] })) };
+}
+
+const ATTACHMENT_COLUMNS = `a.id, a.message_id AS messageId, a.kind, a.mime, a.name, a.bytes, a.width, a.height, a.duration,
+  a.full_duration AS fullDuration, a.poster, (a.transcript IS NOT NULL AND a.transcript != '') AS transcribed`;
+
+/** The photos and clips of a conversation's messages, by message id, in the order they were sent. */
+function attachmentsOf(conversationId: string): Map<number, Attachment[]> {
+  const rows = plain<Omit<Attachment, "poster" | "transcribed"> & { messageId: number; poster: number; transcribed: number }>(
+    open()
+      .prepare(
+        `SELECT ${ATTACHMENT_COLUMNS} FROM attachments a JOIN messages m ON m.id = a.message_id
+         WHERE m.conversation_id = ? ORDER BY a.message_id, a.position`,
+      )
+      .all(conversationId),
+  );
+  const out = new Map<number, Attachment[]>();
+  for (const { messageId, poster, transcribed, ...a } of rows) {
+    const list = out.get(messageId) ?? [];
+    list.push({ ...a, poster: Boolean(poster), transcribed: Boolean(transcribed) });
+    out.set(messageId, list);
+  }
+  return out;
 }
 
 export function createConversation(userId: string, title: string, model: string | null): string {
@@ -237,12 +304,14 @@ export function adminConversations(o: { userId?: string; q?: string; before?: nu
 export function adminConversation(id: string): (AdminConversationRow & { messageList: AdminMessageRow[] }) | null {
   const [conv] = adminConversationsById(id);
   if (!conv) return null;
-  const rows = plain<Omit<AdminMessageRow, "steps"> & { steps: string }>(
+  const rows = plain<Omit<AdminMessageRow, "steps" | "attachments"> & { steps: string }>(
     open()
       .prepare("SELECT id, role, content, reasoning, model, status, steps, shown, created_at AS createdAt FROM messages WHERE conversation_id = ? ORDER BY id")
       .all(id),
   );
-  return { ...conv, messageList: rows.map((m) => ({ ...m, steps: parseSteps(m.steps) })) };
+  // What was attached (kind, size, length), not the files: the admin API has no way to serve them.
+  const media = attachmentsOf(id);
+  return { ...conv, messageList: rows.map((m) => ({ ...m, steps: parseSteps(m.steps), attachments: media.get(m.id) ?? [] })) };
 }
 
 function adminConversationsById(id: string): AdminConversationRow[] {

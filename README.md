@@ -40,6 +40,20 @@ much of your plan you have used.
   HTTP+SSE) from **Connectors** in the sidebar, and switch them on and off from the composer. Their
   tools go to the model next to the built-in ones, named `<connector>__<tool>`. See
   [Connectors](#connectors-mcp) below.
+- **Photos and clips.** The paper clip in the composer (or pasting, or dropping files on the page) adds
+  up to 6 photos and clips to a message, at most 3 of them clips. The browser makes them small first:
+  photos are scaled to at most 2048 px and saved as JPEG (which drops their EXIF data, such as where they
+  were taken); clips are converted with [Mediabunny](https://mediabunny.dev) (WebCodecs) to an MP4 at most
+  720 px and 24 frames a second, turned upright, and cut to their first 60 s (the message says "First 1:00
+  of 2:15"). A browser that can't convert a clip sends it as it is, if it is at most 25 MB and 60 s.
+  Files upload as soon as they are picked (`POST /api/uploads`), are kept under `DATA_DIR/uploads`, are
+  served only to the person who sent them (`GET /api/uploads/<id>`, with byte ranges for video), and are
+  deleted with their chat; uploads never sent go after a day. Each person keeps at most 500 MB. A clip's
+  speech is written down once, at upload, by the gateway's speech to text (Whisper), because the model
+  sees a clip's frames but can't hear it. The newest 6 photos and clips of a chat go to the model in full
+  on every request (`image_url` / `video_url` data URLs, with the clip's words next to it), so follow-ups
+  can ask about them; older ones become a note. A photo costs the model about 1,000 to 3,000 tokens, a
+  minute of clip about 12,000. Limits are in `src/lib/media-limits.ts`.
 - **Limits** are the user's plan at the gateway (free: 20 requests a minute, 2 at once, 20,000,000
   tokens a day). An answer with tools makes a request per round, so it can hit the per-minute limit
   part-way: it then waits as long as the gateway says (up to a minute, shown under the answer) and
@@ -194,6 +208,19 @@ microphone, and the spoken questions must be answered from what the camera shows
 screen sharing, that turning the camera off clears the picture, that the chat notes "Asked with the
 camera on" without keeping pictures, and that ending voice mode stops the camera. It needs a gateway
 with `input_image` in /v1/realtime. Run: `node --env-file=.env.local e2e/video.mjs <app url> <mic.wav> <camera.mjpeg>`.
+
+`e2e/attach.mjs` checks photos and clips against a running app and the real gateway: a large photo with
+location data and a portrait phone clip (stored sideways with a rotation tag, with a spoken question)
+are made small, upright and without EXIF data, and the answer uses the photo, the clip's frames and its
+words; a follow-up still sees them; a pasted photo with no words; a 75 s clip cut to a minute; a 1080p
+clip made 720p; a 30 MB upload; the limits and unreadable files; files served only to their owner, in
+byte ranges; and deleting the chat deletes them. `e2e/make-media.sh` makes the files (it needs ffmpeg and
+a WAV of someone asking "What number is written on the card I'm holding up?"):
+
+```bash
+e2e/make-media.sh /tmp/media question.wav
+node --env-file=.env.local e2e/attach.mjs http://localhost:3210 /tmp/media e2e/shots-attach
+```
 
 `e2e/connectors.mjs` checks connectors with throwaway users: DeepWiki (a public server whose tools
 ask first: allow once, deny, always allow), a per-tool Off, Linear's OAuth sign-in starting with this

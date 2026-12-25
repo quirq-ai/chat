@@ -3,8 +3,14 @@ export const BASE_URL = (process.env.INFERENCE_BASE_URL || "").replace(/\/+$/, "
 export const configured = () => Boolean(BASE_URL && process.env.CLERK_SECRET_KEY && process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY);
 
 export type ToolCall = { id: string; type: "function"; function: { name: string; arguments: string } };
+/** A piece of a message: words, or a photo or clip given as a data: URL (for models that can see). */
+export type ContentPart =
+  | { type: "text"; text: string }
+  | { type: "image_url"; image_url: { url: string } }
+  | { type: "video_url"; video_url: { url: string } };
 export type ChatMessage =
-  | { role: "system" | "user"; content: string }
+  | { role: "system"; content: string }
+  | { role: "user"; content: string | ContentPart[] }
   | { role: "assistant"; content: string | null; tool_calls?: ToolCall[] }
   | { role: "tool"; tool_call_id: string; content: string };
 

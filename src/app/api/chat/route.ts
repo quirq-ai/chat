@@ -13,13 +13,19 @@
 // Connectors (lib/connectors): the user's MCP servers add their tools to the built-in ones. A
 // connector tool set to "ask" sends `approval` and waits (up to APPROVAL_MS, with a `ping` every 15 s
 // to keep the stream open) for the person's answer at /api/chat/approve before it runs.
+//
+// Photos and clips: a question can carry `attachments`, ids of files uploaded first (/api/uploads). The
+// newest IN_VIEW photos and clips of the conversation go to the model in full on every request, so
+// follow-ups can ask about them; older ones become a short note. A clip goes with what is said in it.
 import { auth } from "@clerk/nextjs/server";
 import { randomUUID } from "node:crypto";
 import { waitForDecision } from "@/lib/approvals";
+import { attachTo, forModel, pendingUploads } from "@/lib/attachments";
 import { allowAlways, labelOf as connectorLabel, runConnectorTool, toolsFor } from "@/lib/connectors";
 import { callbackUrl } from "@/lib/origin";
 import {
   addMessage,
+  type Attachment,
   cleanTitle,
   createConversation,
   dropTrailingAnswers,
@@ -31,7 +37,8 @@ import {
   type ToolCallRecord,
 } from "@/lib/db";
 import { keyFor } from "@/lib/key";
-import { type ChatMessage, errorOf, gatewayFetch, isChatModel, listModels, markNoTools, supportsTools, titleFor } from "@/lib/inference";
+import { type ChatMessage, type ContentPart, errorOf, gatewayFetch, isChatModel, listModels, markNoTools, supportsTools, titleFor } from "@/lib/inference";
+import { clock, MAX_CLIPS_PER_MESSAGE, MAX_PER_MESSAGE } from "@/lib/media-limits";
 import { labelFor, runTool, toolSpecs, validZone } from "@/lib/tools";
 
 const MAX_QUESTION = 100_000;
@@ -44,6 +51,9 @@ const MAX_CALLS = 8; // calls run in one round
 // limit) ends the answer with the gateway's words instead.
 const MAX_WAIT_MS = 61_000;
 const APPROVAL_MS = 10 * 60_000; // how long a connector tool waits for the person to allow it
+const IN_VIEW = 6; // the newest photos and clips the model is shown in full
+// What a photo or clip in view counts as against MAX_HISTORY: about its tokens, times four.
+const VIEW_COST = { image: 8_000, video: 48_000 };
 
 type Body = {
   conversationId?: string;
@@ -52,6 +62,8 @@ type Body = {
   think?: boolean;
   regenerate?: boolean;
   timeZone?: string;
+  /** Uploads (/api/uploads) sent with this question, in order. */
+  attachments?: unknown;
 };
 
 export async function POST(req: Request) {
@@ -60,7 +72,13 @@ export async function POST(req: Request) {
   const body = ((await req.json().catch(() => null)) ?? {}) as Body;
 
   const question = typeof body.content === "string" ? body.content.trim() : "";
-  if (!body.regenerate && !question) return Response.json({ error: "Write a message first." }, { status: 400 });
+  const ids = body.regenerate || !Array.isArray(body.attachments) ? [] : [...new Set(body.attachments.filter((x): x is string => typeof x === "string"))];
+  if (!body.regenerate && !question && !ids.length) return Response.json({ error: "Write a message first." }, { status: 400 });
+  if (ids.length > MAX_PER_MESSAGE) return Response.json({ error: `Send at most ${MAX_PER_MESSAGE} photos and clips at a time.` }, { status: 400 });
+  const sent = pendingUploads(userId, ids);
+  if (!sent) return Response.json({ error: "A photo or clip is no longer there. Attach it again." }, { status: 400 });
+  if (sent.filter((a) => a.kind === "video").length > MAX_CLIPS_PER_MESSAGE)
+    return Response.json({ error: `Send at most ${MAX_CLIPS_PER_MESSAGE} clips at a time.` }, { status: 400 });
   if (question.length > MAX_QUESTION) return Response.json({ error: "That message is too long." }, { status: 413 });
   const timeZone = typeof body.timeZone === "string" && validZone(body.timeZone) ? body.timeZone : "UTC";
 
@@ -79,11 +97,11 @@ export async function POST(req: Request) {
     if (!getConversation(userId, conversationId)) return Response.json({ error: "No such conversation." }, { status: 404 });
   } else {
     if (body.regenerate) return Response.json({ error: "Nothing to answer again." }, { status: 400 });
-    conversationId = createConversation(userId, question, model);
+    conversationId = createConversation(userId, question || mediaWords(sent, true), model);
     created = true;
   }
   if (body.regenerate) dropTrailingAnswers(conversationId);
-  else addMessage(conversationId, { role: "user", content: question });
+  else attachTo(addMessage(conversationId, { role: "user", content: question }), userId, ids);
 
   const conv = getConversation(userId, conversationId)!;
   let tools = supportsTools(model);
@@ -91,10 +109,19 @@ export async function POST(req: Request) {
   const redirectUrl = callbackUrl(req);
   // The model doesn't know today's date: give it the user's, in a line (about 25 tokens).
   const today = new Intl.DateTimeFormat("en-GB", { timeZone, weekday: "long", day: "numeric", month: "long", year: "numeric" }).format(new Date());
-  const context: ChatMessage = { role: "system", content: `Today is ${today} where the user is (time zone ${timeZone}).` };
-  let messages = [context, ...historyOf(conv.messages, tools)];
+  const seen = inView(conv.messages);
+  const context: ChatMessage = {
+    role: "system",
+    content:
+      `Today is ${today} where the user is (time zone ${timeZone}).` +
+      (seen.size
+        ? " The user can attach photos and short video clips. You see a clip as frames over time and can't hear it: what is said in it comes written down next to it."
+        : ""),
+  };
+  let messages: ChatMessage[] = [context, ...(await withMedia(historyOf(conv.messages, tools, seen)))];
   if (messages.at(-1)?.role !== "user") return Response.json({ error: "Nothing to answer." }, { status: 400 });
-  const firstQuestion = conv.messages.find((m) => m.role === "user")?.content ?? question;
+  const firstAsked = conv.messages.find((m) => m.role === "user");
+  const firstQuestion = firstAsked ? firstAsked.content : question;
 
   const upstream = new AbortController();
 
@@ -150,9 +177,12 @@ export async function POST(req: Request) {
               // This model's server has tool calling off after all: answer without tools.
               markNoTools(model);
               tools = false;
-              messages = [context, ...historyOf(conv.messages, false)];
+              messages = [context, ...(await withMedia(historyOf(conv.messages, false, seen)))];
               round--;
               continue;
+            }
+            if (res.status === 400 && seen.size && /image|video|multimodal|modalit|vision/i.test(err.message)) {
+              throw new Error(`${model} can't look at photos or clips. Pick a model that can see, such as qwen4-35b-a3b. (${err.message})`);
             }
             throw err;
           }
@@ -254,7 +284,9 @@ export async function POST(req: Request) {
         send({ type: "done", messageId, status });
       }
       if (created && (status === "done" || (status === "stopped" && content))) {
-        const title = await titleFor(key, model, firstQuestion);
+        // A photo or clip sent with no words: name the chat from the start of the answer about it.
+        const about = firstQuestion || (content && `(The user sent ${mediaWords(sent)} without words. The answer about it begins:) ${content.slice(0, 600)}`);
+        const title = about ? await titleFor(key, model, about) : null;
         if (title && renameConversation(userId, conversationId, title)) send({ type: "title", title: cleanTitle(title) });
       }
       if (open) controller.close();
@@ -285,16 +317,99 @@ async function defaultModel(key: string): Promise<string> {
   return model;
 }
 
+/** "a photo", "2 photos and a clip"; with `title`, as a chat's first name: "Photo", "2 photos and clip". */
+function mediaWords(list: Attachment[], title = false): string {
+  const count = (kind: Attachment["kind"], one: string) => {
+    const n = list.filter((a) => a.kind === kind).length;
+    return n === 0 ? "" : n === 1 ? (title ? one : `a ${one}`) : `${n} ${one}s`;
+  };
+  const words = [count("image", "photo"), count("video", "clip")].filter(Boolean).join(" and ");
+  return title ? words.charAt(0).toUpperCase() + words.slice(1) : words;
+}
+
+/** The ids of the newest IN_VIEW photos and clips in the conversation: these go to the model in full. */
+function inView(rows: MessageRow[]): Set<string> {
+  const out = new Set<string>();
+  for (let i = rows.length - 1; i >= 0 && out.size < IN_VIEW; i--) {
+    for (const a of [...rows[i].attachments].reverse()) if (out.size < IN_VIEW) out.add(a.id);
+  }
+  return out;
+}
+
+/** Where a photo or clip goes in a question, until withMedia reads its file. */
+type Slot = { type: "attachment"; attachment: Attachment };
+type Draft = Exclude<ChatMessage, { role: "user" }> | { role: "user"; content: string | (ContentPart | Slot)[] };
+
+/** A question's words with its photos and clips: those in view as slots, older ones as a note. */
+function questionOf(m: MessageRow, seen: Set<string>): Draft {
+  if (!m.attachments.length) return { role: "user", content: m.content };
+  const parts: (ContentPart | Slot)[] = [];
+  const of = { image: 0, video: 0 };
+  for (const a of m.attachments) of[a.kind]++;
+  const at = { image: 0, video: 0 };
+  for (const a of m.attachments) {
+    const n = ++at[a.kind];
+    const what = `${a.kind === "image" ? "photo" : "clip"}${of[a.kind] > 1 ? ` ${n} of ${of[a.kind]}` : ""}`;
+    if (!seen.has(a.id)) {
+      parts.push({ type: "text", text: `(The user attached a ${what} here. It is no longer shown to you; if you need it, ask them to attach it again.)` });
+    } else if (a.kind === "image") {
+      parts.push({ type: "text", text: `(The user's ${what}:)` }, { type: "attachment", attachment: a });
+    } else {
+      const length = a.fullDuration ? `the first ${clock(a.duration)} of a ${clock(a.fullDuration)} video` : `${clock(a.duration)} long`;
+      parts.push({ type: "text", text: `(The user's ${what}, ${length}:)` }, { type: "attachment", attachment: a });
+    }
+  }
+  // With no words the model tends to make up a question of its own (and go and search for it): say what
+  // to do instead, as other chat apps do with a picture sent alone.
+  parts.push({ type: "text", text: m.content || "(No question came with it. Say in a few sentences what you see, then ask what they would like to know.)" });
+  return { role: "user", content: parts };
+}
+
+/** Reads the files of the photos and clips in view into the messages, with what is said in each clip. */
+async function withMedia(drafts: Draft[]): Promise<ChatMessage[]> {
+  return Promise.all(
+    drafts.map(async (d): Promise<ChatMessage> => {
+      if (d.role !== "user" || typeof d.content === "string") return d as ChatMessage;
+      const parts: ContentPart[] = [];
+      for (const p of d.content) {
+        if (p.type !== "attachment") {
+          parts.push(p);
+          continue;
+        }
+        const a = p.attachment;
+        const file = await forModel(a.id);
+        if (!file) {
+          parts.push({ type: "text", text: `(This ${a.kind === "image" ? "photo" : "clip"} could not be loaded.)` });
+        } else if (a.kind === "image") {
+          parts.push({ type: "image_url", image_url: { url: file.url } });
+        } else {
+          parts.push({ type: "video_url", video_url: { url: file.url } });
+          parts.push({
+            type: "text",
+            text:
+              file.transcript === null
+                ? "(The clip's sound could not be written down, so you don't know what is said in it.)"
+                : file.transcript
+                  ? `(What is said in the clip, written down from its sound:\n${file.transcript})`
+                  : "(No speech can be heard in the clip.)",
+          });
+        }
+      }
+      return { role: "user", content: parts };
+    }),
+  );
+}
+
 /**
  * The conversation as chat messages: each answer with its tool calls and results (when the model can
  * take tools). The newest turns are kept first under the size limit; an older turn is left out whole.
- * Answers with no words (stopped before any) are left out.
+ * Answers with no words (stopped before any) are left out. Photos and clips stay slots (see withMedia).
  */
-function historyOf(rows: MessageRow[], withTools: boolean): ChatMessage[] {
-  const turns: ChatMessage[][] = rows
-    .filter((m) => m.content)
+function historyOf(rows: MessageRow[], withTools: boolean, seen: Set<string>): Draft[] {
+  const turns: Draft[][] = rows
+    .filter((m) => m.content || (m.role === "user" && m.attachments.length))
     .map((m) => {
-      if (m.role === "user") return [{ role: "user", content: m.content }];
+      if (m.role === "user") return [questionOf(m, seen)];
       const out: ChatMessage[] = [];
       if (withTools) {
         for (const s of m.steps) {
@@ -310,10 +425,13 @@ function historyOf(rows: MessageRow[], withTools: boolean): ChatMessage[] {
       out.push({ role: "assistant", content: m.content });
       return out;
     });
+  const cost = (turn: Draft[]) =>
+    JSON.stringify(turn).length +
+    turn.reduce((sum, d) => sum + (Array.isArray(d.content) ? d.content.reduce((s, p) => s + (p.type === "attachment" ? VIEW_COST[p.attachment.kind] : 0), 0) : 0), 0);
   let total = 0;
   let start = turns.length;
   while (start > 0) {
-    const size = JSON.stringify(turns[start - 1]).length;
+    const size = cost(turns[start - 1]);
     if (total + size > MAX_HISTORY) break;
     total += size;
     start--;

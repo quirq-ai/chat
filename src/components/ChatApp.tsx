@@ -1,7 +1,7 @@
 "use client";
 import { UserButton } from "@clerk/nextjs";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { Approval, Conversation, ConversationRow, MessageRow, Shown, Step, ToolCallRecord } from "@/lib/db";
+import type { Approval, Attachment, Conversation, ConversationRow, MessageRow, Shown, Step, ToolCallRecord } from "@/lib/db";
 import type { Usage } from "@/lib/inference";
 import {
   AlertIcon,
@@ -17,6 +17,7 @@ import {
   MenuIcon,
   MoreIcon,
   NewChatIcon,
+  PaperclipIcon,
   PlugIcon,
   RetryIcon,
   ScreenShareIcon,
@@ -28,6 +29,7 @@ import {
   StopIcon,
   ToolIcon,
 } from "./Icons";
+import { AttachmentTray, kindOf, Lightbox, MessageMedia, useAttachments } from "./Attachments";
 import { type ConnectorView, ConnectorsMenu, ConnectorsPanel } from "./Connectors";
 import { CopyButton, Markdown } from "./Markdown";
 import { InstallBanner, useInstall } from "./Pwa";
@@ -52,6 +54,8 @@ type UiMessage = {
   notice?: string;
   /** Asked in voice mode with the camera on or the screen shared. */
   shown?: Shown;
+  /** Photos and clips sent with a question. */
+  attachments?: Attachment[];
 };
 type Props = {
   conversations: ConversationRow[];
@@ -126,6 +130,11 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
   const install = useInstall();
   const [installSteps, setInstallSteps] = useState(false);
   const [voice, setVoice] = useState<{ ctx: AudioContext; conversationId: string | null } | null>(null);
+  const media = useAttachments();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [lightbox, setLightbox] = useState<Attachment | null>(null);
+  const closeLightbox = useCallback(() => setLightbox(null), []);
+  const [dragging, setDragging] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -423,15 +432,29 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
 
   function send(text?: string) {
     const content = (text ?? input).trim();
-    if (!content || streaming) return;
-    setInput("");
+    // A suggestion sends its own words; what waits in the composer stays for the person's own message.
+    const withMedia = text === undefined && media.items.length > 0;
+    if ((!content && !withMedia) || streaming) return;
+    if (withMedia && (media.busy || media.failed)) return;
+    const attachments = withMedia ? media.take() : [];
+    if (text === undefined) setInput("");
     setMessages((list) => [
       ...list,
-      { key: nextKey(), role: "user", content, reasoning: "", steps: [], status: "done" },
+      { key: nextKey(), role: "user", content, reasoning: "", steps: [], status: "done", attachments },
       { key: nextKey(), role: "assistant", content: "", reasoning: "", steps: [], status: "streaming" },
     ]);
-    void run({ conversationId: activeId ?? undefined, content });
+    void run({ conversationId: activeId ?? undefined, content, attachments: attachments.map((a) => a.id) });
   }
+
+  /** Files dragged onto the page, or pasted: photos and clips go to the composer. */
+  function takeFiles(files: FileList | File[] | null | undefined): boolean {
+    const list = Array.from(files ?? []);
+    if (!list.length) return false;
+    media.add(list);
+    inputRef.current?.focus();
+    return true;
+  }
+  const dragsFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
 
   function regenerate() {
     if (!activeId || streaming) return;
@@ -602,7 +625,36 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
       </aside>
       <div className="scrim" onClick={() => setDrawer(false)} aria-hidden="true" />
 
-      <main className="main">
+      <main
+        className="main"
+        onDragEnter={(e) => {
+          if (dragsFiles(e)) {
+            e.preventDefault();
+            setDragging(true);
+          }
+        }}
+        onDragOver={(e) => {
+          if (dragsFiles(e)) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+          }
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
+        onDrop={(e) => {
+          if (!dragsFiles(e)) return;
+          e.preventDefault();
+          setDragging(false);
+          takeFiles(e.dataTransfer.files);
+        }}
+      >
+        {dragging && (
+          <div className="drop" aria-hidden="true">
+            <PaperclipIcon size={28} />
+            <span>Drop photos or clips to ask about them</span>
+          </div>
+        )}
         <InstallBanner install={install} />
         <header className="bar">
           <button className="icon-btn bar-toggle" type="button" onClick={toggleSidebar} aria-label="Open sidebar" title="Open sidebar">
@@ -646,7 +698,8 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
                         {m.shown === "camera" ? "Asked with the camera on" : "Asked while sharing the screen"}
                       </span>
                     )}
-                    <div className="bubble">{m.content}</div>
+                    {m.attachments && m.attachments.length > 0 && <MessageMedia items={m.attachments} onOpen={setLightbox} />}
+                    {m.content && <div className="bubble">{m.content}</div>}
                   </div>
                 ) : (
                   <AssistantMessage
@@ -686,10 +739,15 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
               send();
             }}
           >
+            <AttachmentTray items={media.items} notice={media.notice} onRemove={media.remove} />
             <textarea
               ref={inputRef}
               value={input}
               onChange={(e) => setInput(e.target.value)}
+              onPaste={(e) => {
+                const files = Array.from(e.clipboardData.files).filter((f) => kindOf(f));
+                if (takeFiles(files) && !e.clipboardData.getData("text/plain")) e.preventDefault();
+              }}
               onKeyDown={(e) => {
                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
@@ -702,6 +760,26 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
               aria-label="Message"
             />
             <div className="composer-row">
+              <input
+                ref={fileRef}
+                type="file"
+                accept="image/*,video/*"
+                multiple
+                hidden
+                onChange={(e) => {
+                  takeFiles(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+              <button
+                type="button"
+                className="icon-btn attach-btn"
+                onClick={() => fileRef.current?.click()}
+                aria-label="Add photos and clips"
+                title="Add photos and clips"
+              >
+                <PaperclipIcon size={18} />
+              </button>
               <button
                 type="button"
                 className={`chip ${think ? "chip--on" : ""}`}
@@ -743,7 +821,13 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
                   <StopIcon size={18} />
                 </button>
               ) : (
-                <button type="submit" className="send" disabled={!input.trim() || !model} aria-label="Send" title="Send (Enter)">
+                <button
+                  type="submit"
+                  className="send"
+                  disabled={(!input.trim() && !media.items.length) || !model || media.busy || media.failed}
+                  aria-label="Send"
+                  title={media.busy ? "Waiting for the photos and clips to upload" : media.failed ? "Remove the files that failed first" : "Send (Enter)"}
+                >
                   <SendIcon size={18} />
                 </button>
               )}
@@ -754,6 +838,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
           </p>
         </div>
       </main>
+      {lightbox && <Lightbox item={lightbox} onClose={closeLightbox} />}
       {voice && <VoiceMode ctx={voice.ctx} conversationId={voice.conversationId} onSaved={voiceSaved} onClose={endVoice} />}
       {usageOpen && <UsagePanel usage={usage} error={usageError} onClose={() => setUsageOpen(false)} />}
       {connectorsOpen && (
