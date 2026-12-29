@@ -1,7 +1,8 @@
 // POST /api/uploads: a photo or clip for the next message (multipart: file, name, and for clips also
 // poster (a JPEG still), width, height, duration, fullDuration). The browser has already made it small
 // (components/Attachments). Answers {attachment}; the message names it in /api/chat's `attachments`.
-// A clip's speech is written down here, once, so it is ready when the question is sent.
+// A clip's speech is written down here, once, so it is ready when the question is sent. The answer's
+// Server-Timing header says how long that took and what was sent for it (the clip's sound, or the clip).
 import { auth } from "@clerk/nextjs/server";
 import { saveUpload, transcribe, UploadError } from "@/lib/attachments";
 import { keyFor } from "@/lib/key";
@@ -28,14 +29,18 @@ export async function POST(req: Request) {
       fullDuration: form.get("fullDuration"),
       poster: poster instanceof Blob ? new Uint8Array(await poster.arrayBuffer()) : null,
     });
+    let timing = "";
     if (attachment.kind === "video") {
+      const started = performance.now();
       try {
-        attachment.transcribed = await transcribe(attachment.id, await keyFor(userId));
+        const heard = await transcribe(attachment.id, await keyFor(userId));
+        attachment.transcribed = heard.transcribed;
+        timing = `transcribe;dur=${Math.round(performance.now() - started)};desc="${heard.sent} ${Math.round(heard.bytes / 1024)} KB"`;
       } catch {
         /* no key right now: the clip goes without its words */
       }
     }
-    return Response.json({ attachment });
+    return Response.json({ attachment }, timing ? { headers: { "Server-Timing": timing } } : undefined);
   } catch (e) {
     if (e instanceof UploadError) return Response.json({ error: e.message }, { status: e.status });
     throw e;

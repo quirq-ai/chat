@@ -6,6 +6,8 @@
 // without words (and the chat gets a title from the answer), a 75 s clip is cut to its first minute,
 // the limits and bad files are refused with words, files are served only to their owner (with byte
 // ranges for video), the media are still there after a reload, and deleting the chat deletes them.
+// For a clip's speech only its sound track goes to the gateway (or nothing, for a clip with no sound):
+// the upload's Server-Timing header says what was sent.
 // Run:  node --env-file=.env.local e2e/attach.mjs <app url> <media dir> [screenshot dir]
 // media dir: cat.jpg (4000x3000, "CAT", EXIF ImageDescription SECRET-LOCATION…), talk.mp4, dog.png,
 //            long75.mp4, big.mp4, tiny1..7.png, notes.txt, fake.jpg (e2e/make-media.sh makes them).
@@ -44,6 +46,15 @@ try {
   page.on("pageerror", (e) => errors.push(e.message));
   const deletes = [];
   page.on("response", (r) => r.request().method() === "DELETE" && r.url().includes("/api/uploads/") && deletes.push(r.status()));
+  // What each upload's speech-to-text sent, by attachment id: "sound 34 KB", "clip 3900 KB" or "nothing 0 KB".
+  const heard = new Map();
+  const sentFor = (timing) => /transcribe;dur=(\d+);desc="([^"]*)"/.exec(timing ?? "");
+  page.on("response", async (r) => {
+    if (r.request().method() !== "POST" || !r.url().endsWith("/api/uploads")) return;
+    const id = (await r.json().catch(() => ({}))).attachment?.id;
+    const m = sentFor(r.headers()["server-timing"]);
+    if (id && m) heard.set(id, { ms: Number(m[1]), sent: m[2] });
+  });
   await setupClerkTestingToken({ page });
   await page.goto(app);
   await clerk.signIn({ page, emailAddress: users[0].emailAddresses[0].emailAddress });
@@ -94,6 +105,9 @@ try {
   check(!photoBytes.includes("SECRET-LOCATION") && !photoBytes.includes("Exif"), "the kept photo has no EXIF data (the location is gone)");
   check(clip.kind === "video" && clip.mime === "video/mp4" && clip.height > clip.width && Math.max(clip.width, clip.height) <= 720, "the clip was made small (at most 720 px) and turned upright");
   check(clip.transcribed === true && clip.poster === true, "the clip's speech was written down, and it has a still");
+  const h1 = heard.get(clip.id);
+  console.log(`  speech-to-text: sent ${h1?.sent} of a ${Math.round(clip.bytes / 1024)} KB clip, ${h1?.ms} ms`);
+  check(/^sound \d+ KB$/.test(h1?.sent ?? "") && parseInt(h1.sent.slice(6)) * 1024 < clip.bytes, "only the clip's sound track was sent to be written down");
   const ranged = await page.request.get(`${app}/api/uploads/${clip.id}`, { headers: { Range: "bytes=0-99" } });
   check(ranged.status() === 206 && ranged.headers()["content-range"] === `bytes 0-99/${clip.bytes}` && (await ranged.body()).length === 100, "clips are served in byte ranges (206)");
 
@@ -184,9 +198,11 @@ try {
   await box.fill("What is the last number shown in the box at the bottom left of the clip?");
   await send.click();
   const a4 = await answered();
-  console.log(`  last number: ${JSON.stringify(a4.slice(0, 200))}`);
+  console.log(`  last number: ${JSON.stringify(a4.slice(-300))}`);
   check(/\b(59|60)\b/.test(a4), "quirq sees up to the end of the first minute (59)");
   check((await page.locator(".msg--user").last().locator(".media-badge").innerText()).includes("First 1:00 of 1:15"), "the message says it is the first 1:00 of 1:15");
+  const longClip = (await (await page.request.get(`${app}/api/conversations/${new URL(page.url()).pathname.split("/").pop()}`)).json()).conversation.messages.filter((m) => m.attachments?.length).at(-1)?.attachments[0];
+  check(heard.get(longClip?.id)?.sent === "nothing 0 KB" && longClip?.transcribed === false, "a clip with no sound sends nothing to speech-to-text");
 
   // ---- a phone-sized clip (1080p, 30 s, ~30 MB) is made small in the browser ----
   const uploaded = [];
@@ -210,6 +226,9 @@ try {
   const direct = await page.request.post(`${app}/api/uploads`, { multipart: { file: { name: "big.mp4", mimeType: "video/mp4", buffer: raw }, name: "big.mp4", duration: "30" }, timeout: 120000 });
   const directBody = await direct.json().catch(() => ({}));
   check(direct.status() === 200 && directBody.attachment?.bytes === raw.length, `a ${(raw.length / 1048576).toFixed(0)} MB upload arrives whole`);
+  const h2 = sentFor(direct.headers()["server-timing"]);
+  console.log(`  speech-to-text for the ${(raw.length / 1048576).toFixed(0)} MB clip: sent ${h2?.[2]}, ${h2?.[1]} ms`);
+  check(/^sound \d+ KB$/.test(h2?.[2] ?? "") && parseInt(h2[2].slice(6)) < 1024, "and only its sound (under 1 MB) goes to speech-to-text");
   if (directBody.attachment) await page.request.delete(`${app}/api/uploads/${directBody.attachment.id}`);
 
   // ---- limits and bad files ----

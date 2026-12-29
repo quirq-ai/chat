@@ -48,9 +48,12 @@ much of your plan you have used.
   of 2:15"). A browser that can't convert a clip sends it as it is, if it is at most 25 MB and 60 s.
   Files upload as soon as they are picked (`POST /api/uploads`), are kept under `DATA_DIR/uploads`, are
   served only to the person who sent them (`GET /api/uploads/<id>`, with byte ranges for video), and are
-  deleted with their chat; uploads never sent go after a day. Each person keeps at most 500 MB. A clip's
+  deleted with their chat; uploads never sent go after a day. Each person keeps at most 500 MB, and no
+  uploads are taken while the disk has less than `MIN_FREE_BYTES` left, so the chats keep working. A clip's
   speech is written down once, at upload, by the gateway's speech to text (Whisper), because the model
-  sees a clip's frames but can't hear it. The newest 6 photos and clips of a chat go to the model in full
+  sees a clip's frames but can't hear it. Only the clip's sound track is sent for that (copied out on the
+  server with Mediabunny, not re-encoded: a 30 MB clip carries about 250 KB of sound), and nothing for a
+  clip with no sound. The newest 6 photos and clips of a chat go to the model in full
   on every request (`image_url` / `video_url` data URLs, with the clip's words next to it), so follow-ups
   can ask about them; older ones become a note. A photo costs the model about 1,000 to 3,000 tokens, a
   minute of clip about 12,000. Limits are in `src/lib/media-limits.ts`.
@@ -77,6 +80,7 @@ npm run dev                    # http://localhost:3000
 | `INFERENCE_BASE_URL` | the gateway, ending in `/v1` |
 | `INFERENCE_MODEL` | optional: the model new chats start with (default: the first the gateway lists) |
 | `DATA_DIR` | where the SQLite file goes (default `./data`; `/data` in the image) |
+| `MIN_FREE_BYTES` | optional: room kept free on `DATA_DIR`'s disk for the chats; photos and clips are refused below it (default 536870912, 512 MB) |
 | `SEARXNG_URL` | optional: a SearXNG to search with (default `http://127.0.0.1:8888`, the one in the image; setting it also stops the image from starting its own) |
 | `SECRETS_KEY` | optional: 32 bytes (hex or base64) that seal connectors' keys and tokens in the database. Default: derived from `CLERK_SECRET_KEY` (change that, and connectors need signing in to again) |
 | `APP_URL` | optional: the app's public address, for connector sign-ins to come back to (default: the request's host, as the proxy forwards it) |
@@ -214,7 +218,9 @@ location data and a portrait phone clip (stored sideways with a rotation tag, wi
 are made small, upright and without EXIF data, and the answer uses the photo, the clip's frames and its
 words; a follow-up still sees them; a pasted photo with no words; a 75 s clip cut to a minute; a 1080p
 clip made 720p; a 30 MB upload; the limits and unreadable files; files served only to their owner, in
-byte ranges; and deleting the chat deletes them. `e2e/make-media.sh` makes the files (it needs ffmpeg and
+byte ranges; only a clip's sound going to speech to text; and deleting the chat deletes them.
+`e2e/disk-full.mjs` checks that a full disk refuses photos and clips with words while the chat still
+answers; start the app with `MIN_FREE_BYTES=1e15` for it. `e2e/make-media.sh` makes the files (it needs ffmpeg and
 a WAV of someone asking "What number is written on the card I'm holding up?"):
 
 ```bash

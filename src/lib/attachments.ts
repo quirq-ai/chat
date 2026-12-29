@@ -7,18 +7,26 @@
 // Uploads never sent are removed after a day.
 //
 // Clips: the model sees a clip's frames but can't hear it, so the speech in it is written down once, at
-// upload, by the gateway's speech-to-text (Whisper), and goes to the model next to the clip.
+// upload, by the gateway's speech-to-text (Whisper), and goes to the model next to the clip. Only the
+// clip's sound track is sent for that (lib/sound), not the whole clip.
+//
+// The app's disk is shared by everyone's files and the chats' database, so an upload is refused while
+// the disk has less than MIN_FREE_BYTES left: the chats keep working when photos and clips can't.
 import { randomUUID } from "node:crypto";
 import { mkdirSync, readdirSync, statSync } from "node:fs";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { type Attachment, type AttachmentKind, database, deleteConversation } from "./db";
 import { BASE_URL } from "./inference";
 import { MAX_CLIP_BYTES, MAX_CLIP_SECONDS, MAX_PHOTO_BYTES, MAX_POSTER_BYTES, MAX_USER_BYTES } from "./media-limits";
+import { type Sound, soundOf } from "./sound";
 
 const TRANSCRIBE_MODEL = process.env.TRANSCRIBE_MODEL || "whisper-large-v3-turbo";
 const MAX_PENDING = 30; // uploads not yet on a message, per person
 const PENDING_TTL = 24 * 3600_000;
+/** Room left on the app's disk for the chats themselves; uploads stop before it is used. Default 512 MB. */
+const MIN_FREE_BYTES = Number(process.env.MIN_FREE_BYTES) || 512 * 1024 * 1024;
+const DISK_FULL = "quirq is out of room for new photos and clips right now. Try again later, or ask without the file.";
 
 let dir: string | null = null;
 function uploads(): string {
@@ -103,10 +111,20 @@ export async function saveUpload(
   if (pending >= MAX_PENDING) throw new UploadError(429, "Too many files waiting to be sent. Send or remove some first.");
   if (total + u.file.byteLength > MAX_USER_BYTES)
     throw new UploadError(413, `Your chats already keep ${MAX_USER_BYTES >> 20} MB of photos and clips. Delete some chats to add more.`);
+  if (!(await roomFor(u.file.byteLength + (poster?.byteLength ?? 0)))) throw new UploadError(507, DISK_FULL);
 
   const id = randomUUID();
-  await writeFile(fileOf(id), u.file, { mode: 0o600 });
-  if (poster) await writeFile(fileOf(id, true), poster, { mode: 0o600 });
+  try {
+    await writeFile(fileOf(id), u.file, { mode: 0o600 });
+    if (poster) await writeFile(fileOf(id, true), poster, { mode: 0o600 });
+  } catch (e) {
+    await removeFiles([id]);
+    if ((e as NodeJS.ErrnoException).code === "ENOSPC") {
+      lowOnRoom(0);
+      throw new UploadError(507, DISK_FULL);
+    }
+    throw e;
+  }
   const duration = type.kind === "video" ? num(u.duration, MAX_CLIP_SECONDS + 1) : 0;
   const full = type.kind === "video" ? num(u.fullDuration, 24 * 3600) : 0;
   d.prepare(
@@ -120,18 +138,47 @@ export async function saveUpload(
   return view(row(id)!);
 }
 
+/** What happened when a clip's speech was written down: what was sent to the gateway, and its size. */
+export type Heard = { transcribed: boolean; sent: "sound" | "clip" | "nothing"; bytes: number };
+
 /**
  * Writes down the speech in a clip with the gateway's speech-to-text, with a timestamp a line, and keeps
- * it. '' when no speech was heard (or the clip has no sound). Never throws; on failure nothing is kept.
+ * it ('' when no speech was heard, or the clip has no sound). Sends only the clip's sound track; the whole
+ * clip only when the sound can't be taken out here, or the speech server can't read it on its own.
+ * Never throws; on failure nothing is kept.
  */
-export async function transcribe(id: string, key: string): Promise<boolean> {
+export async function transcribe(id: string, key: string): Promise<Heard> {
   const r = row(id);
-  if (!r || r.kind !== "video") return false;
+  if (!r || r.kind !== "video") return { transcribed: false, sent: "nothing", bytes: 0 };
+  let sent: Sound | null = null;
   try {
-    const form = new FormData();
-    form.set("model", TRANSCRIBE_MODEL);
-    form.set("response_format", "verbose_json");
-    form.set("file", new Blob([await readFile(fileOf(id))], { type: r.mime }), r.mime === "video/webm" ? "clip.webm" : "clip.mp4");
+    const clip = new Uint8Array(await readFile(fileOf(id)));
+    const whole: Sound = { data: clip, mime: r.mime, name: r.mime === "video/webm" ? "clip.webm" : r.mime === "video/quicktime" ? "clip.mov" : "clip.mp4" };
+    const sound = await soundOf(clip);
+    let said: string | null | typeof UNREADABLE = "";
+    if (sound !== "none") {
+      sent = sound ?? whole;
+      said = await hear(sent, key);
+      if (said === UNREADABLE && sent !== whole) said = await hear((sent = whole), key);
+      if (said === UNREADABLE) said = ""; // the speech server found no sound it can read in the clip
+    }
+    if (said === null) return { transcribed: false, sent: sent === whole ? "clip" : "sound", bytes: sent?.data.byteLength ?? 0 };
+    database().prepare("UPDATE attachments SET transcript = ? WHERE id = ?").run(said.slice(0, 20_000), id);
+    return { transcribed: Boolean(said), sent: !sent ? "nothing" : sent === whole ? "clip" : "sound", bytes: sent?.data.byteLength ?? 0 };
+  } catch {
+    return { transcribed: false, sent: "nothing", bytes: sent?.data.byteLength ?? 0 };
+  }
+}
+
+const UNREADABLE = Symbol("unreadable");
+
+/** What is said in a sound file, or a clip: the text; UNREADABLE when the speech server can't read it; null on other failures. */
+async function hear(file: Sound, key: string): Promise<string | null | typeof UNREADABLE> {
+  const form = new FormData();
+  form.set("model", TRANSCRIBE_MODEL);
+  form.set("response_format", "verbose_json");
+  form.set("file", new Blob([file.data], { type: file.mime }), file.name);
+  try {
     const res = await fetch(`${BASE_URL}/audio/transcriptions`, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}` },
@@ -139,23 +186,16 @@ export async function transcribe(id: string, key: string): Promise<boolean> {
       signal: AbortSignal.timeout(90_000),
       cache: "no-store",
     });
-    let text: string;
-    if (res.ok) {
-      const body = (await res.json()) as { text?: string; segments?: { start: number; text: string }[] };
-      const segments = (body.segments ?? []).filter((s) => s.text?.trim());
-      text = segments.length
-        ? segments.map((s) => `[${clock(s.start)}] ${s.text.trim()}`).join("\n")
-        : (body.text ?? "").trim();
-    } else {
-      // The speech server answers 400 invalid_audio for a clip with no sound track: nothing to hear.
+    if (!res.ok) {
+      // The speech server answers 400 invalid_audio for a file with no sound in it that it can read.
       const body = await res.json().catch(() => null);
-      if (res.status !== 400 || body?.error?.code !== "invalid_audio") return false;
-      text = "";
+      return res.status === 400 && body?.error?.code === "invalid_audio" ? UNREADABLE : null;
     }
-    database().prepare("UPDATE attachments SET transcript = ? WHERE id = ?").run(text.slice(0, 20_000), id);
-    return Boolean(text);
+    const body = (await res.json()) as { text?: string; segments?: { start: number; text: string }[] };
+    const segments = (body.segments ?? []).filter((s) => s.text?.trim());
+    return segments.length ? segments.map((s) => `[${clock(s.start)}] ${s.text.trim()}`).join("\n") : (body.text ?? "").trim();
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -234,6 +274,28 @@ async function removeFiles(ids: string[]) {
     await rm(fileOf(id), { force: true });
     await rm(fileOf(id, true), { force: true });
   }
+}
+
+/** Whether the app's disk keeps MIN_FREE_BYTES free after `bytes` more. True when it can't tell. */
+async function roomFor(bytes: number): Promise<boolean> {
+  let free: number;
+  try {
+    const fs = await statfs(uploads());
+    free = fs.bavail * fs.bsize;
+  } catch {
+    return true; // can't tell here: a write to a full disk still fails on its own (ENOSPC)
+  }
+  if (free - bytes >= MIN_FREE_BYTES) return true;
+  lowOnRoom(free);
+  return false;
+}
+
+let warned = 0;
+/** Says in the app's log, at most every 10 minutes, that uploads are being refused for want of room. */
+function lowOnRoom(free: number) {
+  if (Date.now() - warned < 600_000) return;
+  warned = Date.now();
+  console.warn(`uploads refused: ${Math.round(free / 1048576)} MB free on the data disk, ${Math.round(MIN_FREE_BYTES / 1048576)} MB kept for the chats (MIN_FREE_BYTES)`);
 }
 
 let swept = 0;
