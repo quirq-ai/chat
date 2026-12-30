@@ -151,7 +151,7 @@ export function ConnectorsPanel({
         </ul>
         {connectors.length > 0 && (
           <p className={`dialog-note ${total > 6000 ? "dialog-note--warn" : ""}`}>
-            Your connectors&apos; tools add about {tokens(total)} tokens to every message, counted against your daily limit.
+            Your connectors&apos; tools add about {tokens(total)} tokens to every message, counted against your token limits.
             {total > 6000 && " Turn off tools you don't need."}
           </p>
         )}

@@ -50,7 +50,7 @@ type UiMessage = {
   steps: UiStep[];
   status: UiStatus;
   error?: string;
-  /** While the answer waits out the plan's per-minute limit. */
+  /** While the answer waits out a limit of the plan. */
   notice?: string;
   /** Asked in voice mode with the camera on or the screen shared. */
   shown?: Shown;
@@ -174,6 +174,10 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
     try {
       const res = await fetch("/api/usage");
       const body = await res.json();
+      if (res.status === 403) {
+        setUsage(null); // blocked: what was left no longer counts
+        setBanner(body.error);
+      }
       if (!res.ok) throw new Error(body.error || `The server answered ${res.status}.`);
       setUsage(body as Usage);
       setUsageError(null);
@@ -380,7 +384,7 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
               patchLast((m) => ({ ...m, content: m.content + ev.text, notice: undefined }));
               break;
             case "wait":
-              patchLast((m) => ({ ...m, notice: `Over your plan's per-minute limit: continuing in ${ev.seconds} s…` }));
+              patchLast((m) => ({ ...m, notice: `Over your plan's limit: continuing in ${ev.seconds} s…` }));
               break;
             case "tool_call":
               // The first call of a round: what the model wrote so far belongs to that round.
@@ -1025,7 +1029,7 @@ function ModelPicker({
       </button>
       {openMenu && (
         <ul className="menu" role="listbox">
-          {models.length === 0 && <li className="menu-empty">No models are loaded right now.</li>}
+          {models.length === 0 && <li className="menu-empty">No models available.</li>}
           {models.map((id) => (
             <li key={id}>
               <button

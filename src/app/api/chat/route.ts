@@ -37,7 +37,7 @@ import {
   type ToolCallRecord,
 } from "@/lib/db";
 import { keyFor } from "@/lib/key";
-import { type ChatMessage, type ContentPart, errorOf, gatewayFetch, isChatModel, listModels, markNoTools, supportsTools, titleFor } from "@/lib/inference";
+import { type ChatMessage, type ContentPart, errorOf, GatewayError, gatewayFetch, isChatModel, listModels, markNoTools, supportsTools, titleFor } from "@/lib/inference";
 import { clock, MAX_CLIPS_PER_MESSAGE, MAX_PER_MESSAGE } from "@/lib/media-limits";
 import { labelFor, runTool, toolSpecs, validZone } from "@/lib/tools";
 
@@ -47,7 +47,7 @@ const MAX_ROUNDS = 6; // rounds of tool calls in one answer; after them the mode
 const MAX_CALLS = 8; // calls run in one round
 // An answer with tools makes a request per round, so it can run into the plan's per-minute limit
 // part-way. The gateway then says how long to wait (Retry-After: up to 60 s for the sliding minute,
-// 1 s for "too many at once"): wait and go on, up to a minute in all. A longer wait (the daily token
+// 1 s for "too many at once"): wait and go on, up to a minute in all. A longer wait (a token
 // limit) ends the answer with the gateway's words instead.
 const MAX_WAIT_MS = 61_000;
 const APPROVAL_MS = 10 * 60_000; // how long a connector tool waits for the person to allow it
@@ -88,7 +88,8 @@ export async function POST(req: Request) {
     key = await keyFor(userId);
     model = typeof body.model === "string" && body.model && isChatModel(body.model) ? body.model : await defaultModel(key);
   } catch (e) {
-    return Response.json({ error: `Could not get your inference key: ${(e as Error).message}` }, { status: 502 });
+    const { message } = e as Error;
+    return Response.json({ error: e instanceof GatewayError ? message : `Could not get your inference key: ${message}` }, { status: 502 });
   }
 
   let conversationId = typeof body.conversationId === "string" ? body.conversationId : "";

@@ -1,43 +1,45 @@
 "use client";
 // What the user has used and has left at the inference gateway: a meter in the sidebar, details in a panel.
-import { useEffect, useRef } from "react";
-import type { ModelUsage, Usage } from "@/lib/inference";
+import { Fragment, useEffect, useRef } from "react";
+import type { ModelUsage, TokenLimit, Usage } from "@/lib/inference";
 import { CloseIcon } from "./Icons";
 
 const full = (n: number) => n.toLocaleString("en-US");
 const compact = (n: number) => new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format(n);
 const planName = (p: string | null) => (p === "pro" ? "Pro" : p === "free" || !p ? "Free" : p[0].toUpperCase() + p.slice(1));
 
-function share(u: Usage) {
-  if (!u.tokensLimit) return 0;
-  return Math.min(100, (u.tokensUsed / u.tokensLimit) * 100);
-}
-function tone(u: Usage) {
-  const s = share(u);
+const left = (t: TokenLimit) => Math.max(0, t.limit - t.used);
+const share = (t: TokenLimit) => Math.min(100, (t.used / t.limit) * 100);
+function tone(t: TokenLimit) {
+  const s = share(t);
   return s >= 100 ? "meter--out" : s >= 80 ? "meter--low" : "";
+}
+/** A limit's window: "6 hours", "24 hours", "7 days"; narrow: "6h". */
+function span({ seconds }: TokenLimit, unitDisplay: "long" | "narrow" = "long") {
+  const hours = seconds / 3600;
+  const [n, unit] = hours > 24 && hours % 24 === 0 ? [hours / 24, "day"] : [hours, "hour"];
+  return new Intl.NumberFormat("en-US", { style: "unit", unit, unitDisplay }).format(n);
 }
 
 export function UsageCard({ usage, error, onOpen }: { usage: Usage | null; error: string | null; onOpen: () => void }) {
+  const next = usage?.tokens.length ? usage.tokens.reduce((a, b) => (left(b) < left(a) ? b : a)) : null; // the limit reached first
+  const [amount, detail] = next
+    ? [`${compact(left(next))} left`, `${compact(next.used)} of ${compact(next.limit)} tokens · ${span(next, "narrow")}`]
+    : usage
+      ? ["No limit", "No token limit on your plan"]
+      : error
+        ? ["Unavailable", "Could not read your usage"]
+        : ["…", "Reading your usage"];
   return (
     <button type="button" className="usage" onClick={onOpen} aria-label="Usage: see what you have used and have left">
       <span className="usage-top">
         <span>Usage</span>
-        <span className="usage-left">
-          {usage ? (usage.tokensLeft === null ? "No limit" : `${compact(usage.tokensLeft)} left`) : error ? "Unavailable" : "…"}
-        </span>
+        <span className="usage-left">{amount}</span>
       </span>
-      <span className={`meter ${usage ? tone(usage) : ""}`} aria-hidden="true">
-        <i style={{ width: `${usage ? share(usage) : 0}%` }} />
+      <span className={`meter ${next ? tone(next) : ""}`} aria-hidden="true">
+        <i style={{ width: `${next ? share(next) : 0}%` }} />
       </span>
-      <span className="usage-sub">
-        {usage
-          ? usage.tokensLimit === null
-            ? `${compact(usage.tokensUsed)} tokens in the last 24 h`
-            : `${compact(usage.tokensUsed)} of ${compact(usage.tokensLimit)} tokens · 24 h`
-          : error
-            ? "Could not read your usage"
-            : "Reading your usage"}
-      </span>
+      <span className="usage-sub">{detail}</span>
     </button>
   );
 }
@@ -66,34 +68,36 @@ export function UsagePanel({ usage, error, onClose }: { usage: Usage | null; err
           <p className="dialog-note">{error ?? "Reading your usage…"}</p>
         ) : (
           <>
-            <div className="stats">
-              <div className="stat">
-                <span>Used</span>
-                <b>{full(usage.tokensUsed)}</b>
-                <small>tokens, last 24 hours</small>
-              </div>
-              <div className="stat">
-                <span>Left</span>
-                <b className={usage.tokensLeft === 0 ? "stat--out" : ""}>{usage.tokensLeft === null ? "No limit" : full(usage.tokensLeft)}</b>
-                <small>{usage.tokensLeft === null ? "on your plan" : "tokens"}</small>
-              </div>
-              <div className="stat">
-                <span>Daily limit</span>
-                <b>{usage.tokensLimit === null ? "None" : full(usage.tokensLimit)}</b>
-                <small>tokens per 24 hours</small>
-              </div>
-            </div>
-            {usage.tokensLimit !== null && (
-              <span className={`meter meter--big ${tone(usage)}`} aria-hidden="true">
-                <i style={{ width: `${share(usage)}%` }} />
-              </span>
-            )}
+            {usage.tokens.map((t) => (
+              <Fragment key={t.seconds}>
+                <div className="stats">
+                  <div className="stat">
+                    <span>Used</span>
+                    <b>{full(t.used)}</b>
+                    <small>tokens, last {span(t)}</small>
+                  </div>
+                  <div className="stat">
+                    <span>Left</span>
+                    <b className={left(t) === 0 ? "stat--out" : ""}>{full(left(t))}</b>
+                    <small>tokens</small>
+                  </div>
+                  <div className="stat">
+                    <span>Limit</span>
+                    <b>{full(t.limit)}</b>
+                    <small>tokens per {span(t)}</small>
+                  </div>
+                </div>
+                <span className={`meter meter--big ${tone(t)}`} aria-hidden="true">
+                  <i style={{ width: `${share(t)}%` }} />
+                </span>
+              </Fragment>
+            ))}
 
             <h3>Limits on your plan</h3>
             <ul className="limits">
               <li>
                 <span>Tokens (in and out)</span>
-                <b>{usage.tokensLimit === null ? "No limit" : `${full(usage.tokensLimit)} per 24 hours`}</b>
+                <b>{usage.tokens.map((t) => `${full(t.limit)} per ${span(t)}`).join(", ") || "No limit"}</b>
               </li>
               <li>
                 <span>Messages</span>
@@ -111,8 +115,8 @@ export function UsagePanel({ usage, error, onClose }: { usage: Usage | null; err
             <ByModel rows={usage.month} />
 
             <p className="dialog-note">
-              The limit counts tokens in and out over a rolling 24 hours, across all your API keys: tokens you used free up
-              24 hours later. Messages, titles and answers you stopped all count.
+              Limits count tokens in and out, across all your API keys, and tokens you used free up as time passes. Messages,
+              titles and answers you stopped all count.
             </p>
           </>
         )}

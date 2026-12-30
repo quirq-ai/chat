@@ -32,11 +32,14 @@ export async function keyFor(userId: string, fresh = false): Promise<string> {
   return secret;
 }
 
+/** A key for chat: it has the scope, and isn't one an admin limited to certain models (`model:<name>`). */
+const fits = (scopes: string[]) => scopes.includes(SCOPE) && !scopes.some((s) => s.startsWith("model:"));
+
 async function provision(userId: string): Promise<string> {
   const clerk = await clerkClient();
   const { data } = await clerk.apiKeys.list({ subject: userId });
   const live = data
-    .filter((k) => !k.revoked && !k.expired && (k.scopes ?? []).includes(SCOPE))
+    .filter((k) => !k.revoked && !k.expired && fits(k.scopes ?? []))
     .sort((a, b) => Number(OURS.has(b.name)) - Number(OURS.has(a.name)) || b.createdAt - a.createdAt);
   for (const k of live) {
     const { secret } = await clerk.apiKeys.getSecret(k.id);
