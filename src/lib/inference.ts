@@ -115,15 +115,21 @@ export async function titleFor(key: string, model: string, question: string): Pr
 type GatewayUsage = {
   plan: string | null;
   models: { model: string; requests: number; errors: number; prompt_tokens: number; completion_tokens: number }[];
-  limits: { rpm: number | null; concurrency: number | null; tokens_per_day: number | null; tokens_last_24h: number };
+  limits: {
+    rpm: number | null;
+    concurrency: number | null;
+    tokens?: TokenLimit[]; // a gateway from before token windows has only the 24-hour limit below
+    tokens_per_day: number | null;
+    tokens_last_24h: number;
+  };
 };
 
 export type ModelUsage = { model: string; requests: number; inputTokens: number; outputTokens: number };
+/** At most `limit` tokens in any `seconds`, across all the user's keys. */
+export type TokenLimit = { seconds: number; limit: number; used: number };
 export type Usage = {
   plan: string | null;
-  tokensUsed: number; // in the last 24 hours, across all the user's keys: what the daily limit counts
-  tokensLimit: number | null; // null: no limit
-  tokensLeft: number | null;
+  tokens: TokenLimit[]; // shortest window first; empty: no limit
   rpm: number | null;
   concurrency: number | null;
   day: ModelUsage[];
@@ -142,15 +148,12 @@ const byModel = (u: GatewayUsage): ModelUsage[] =>
 /** What the user has used and has left, as the gateway counts it. */
 export async function usageFor(key: string): Promise<Usage> {
   const [day, month] = await Promise.all([usageSince(key, 1), usageSince(key, 30)]);
-  const limit = day.limits.tokens_per_day;
-  const used = day.limits.tokens_last_24h;
+  const { rpm, concurrency, tokens, tokens_per_day: limit, tokens_last_24h: used } = day.limits;
   return {
     plan: day.plan,
-    tokensUsed: used,
-    tokensLimit: limit,
-    tokensLeft: limit === null ? null : Math.max(0, limit - used),
-    rpm: day.limits.rpm,
-    concurrency: day.limits.concurrency,
+    tokens: tokens ?? (limit === null ? [] : [{ seconds: 86_400, limit, used }]),
+    rpm,
+    concurrency,
     day: byModel(day),
     month: byModel(month),
   };

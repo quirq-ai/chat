@@ -7,7 +7,8 @@ much of your plan you have used.
 - **Sign in with xo.** Clerk, the same application xo and the inference gateway use.
 - **Your key, made for you.** On sign-in the server finds your inference key (a Clerk API key with the
   `inference` scope: the one named `quirq-chat` first (or `xo-chat`, the app's old name), else any
-  live one you already have) or makes one named `quirq-chat`. Its secret is fetched from Clerk, kept in the server's memory and never sent to the
+  live one you already have; never one limited to certain models by a `model:<name>` scope) or makes one
+  named `quirq-chat`. Its secret is fetched from Clerk, kept in the server's memory and never sent to the
   browser. If the gateway later refuses it (revoked), the server finds or makes another, once.
 - **Chat.** `POST /api/chat` sends the whole conversation to `/v1/chat/completions` with the user's
   key and streams the answer back. **Think** off sends `reasoning_effort: "none"` (fast); on, the
@@ -15,11 +16,12 @@ much of your plan you have used.
   keeps what came.
 - **History.** Conversations and messages are kept in SQLite (`node:sqlite`) under `DATA_DIR`, per
   user. New chats get a short title from the model. Rename and delete from a row's `…` menu.
-- **Usage.** The card at the foot of the sidebar shows the tokens left and used in the last 24 hours
-  against the plan's limit; click it for the details: used, left, the plan's limits, and requests and
-  tokens by model for the last 24 hours and 30 days. `GET /api/usage` reads the gateway's
-  `/v1/usage` with the user's key. The limit counts tokens in and out over a rolling 24 hours, across
-  all the user's keys. The card refreshes when an answer ends and when the window gets focus.
+- **Usage.** The card at the foot of the sidebar shows the tokens left and used against the plan's
+  token limit, or, with several (6 hours and 7 days, say), the one with the least left; click it for
+  the details: used, left and limit for each, and requests and tokens by model for the last 24 hours
+  and 30 days. `GET /api/usage` reads the gateway's `/v1/usage` with the user's key. Limits count
+  tokens in and out over rolling windows, across all the user's keys. The card refreshes when an
+  answer ends and when the window gets focus.
 - **Tools.** Models that can call tools get the tools in `src/lib/tools/`:
   - `web_search`: searches the web through SearXNG, which runs in the same container on
     `127.0.0.1:8888` (no one outside the container can reach it). It returns the top 8 results with
@@ -57,10 +59,11 @@ much of your plan you have used.
   on every request (`image_url` / `video_url` data URLs, with the clip's words next to it), so follow-ups
   can ask about them; older ones become a note. A photo costs the model about 1,000 to 3,000 tokens, a
   minute of clip about 12,000. Limits are in `src/lib/media-limits.ts`.
-- **Limits** are the user's plan at the gateway (free: 20 requests a minute, 2 at once, 20,000,000
-  tokens a day). An answer with tools makes a request per round, so it can hit the per-minute limit
-  part-way: it then waits as long as the gateway says (up to a minute, shown under the answer) and
-  goes on. Past that (the daily limit) the gateway's refusal is shown, with **Try again**.
+- **Limits** are the user's plan at the gateway: requests a minute, requests at once, and tokens over
+  one or more windows of time. An answer with tools makes a request per round, so it can hit the
+  per-minute limit part-way: it then waits as long as the gateway says (up to a minute, shown under
+  the answer) and goes on. Past that (a token limit) the gateway's refusal is shown, with **Try again**.
+  If an admin blocked the account, the gateway's message shows at the top and in place of an answer.
 
 Stack: Next.js 16 (App Router, standalone output), `@clerk/nextjs` 7, `react-markdown`, plain CSS with
 xo-coworker's tokens and fonts (Geist, DM Sans, JetBrains Mono).
@@ -190,7 +193,7 @@ refused a server in testing, so they are off).
 
 `e2e/flow.mjs` makes a throwaway Clerk user, signs in as it and checks: one `quirq-chat` key made
 at sign-in and reused after, the quirq branding, usage (none at first, then counted after a chat,
-with used + left = the limit, and the usage panel), streaming, context, Think, code blocks, history
+and the usage panel), streaming, context, Think, code blocks, history
 after reload, new chat, stop, rename, delete, the tools (calculator, clock, a web search with a cited
 answer, reading a page, refusing an internal address), and the phone layout. Run it against the
 image to include web search, since SearXNG is in the image:

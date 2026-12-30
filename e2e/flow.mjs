@@ -45,8 +45,8 @@ try {
   check((await page.getByRole("img", { name: "quirq" }).count()) > 0 && (await page.title()) === "quirq chat", "quirq wordmark and name are shown");
   await page.locator(".usage-left").filter({ hasNotText: "…" }).waitFor({ timeout: 15000 });
   const before = await (await page.request.get(`${app}/api/usage`)).json();
-  console.log(`  usage at start: ${before.tokensUsed} used, ${before.tokensLeft} left of ${before.tokensLimit} (${before.plan})`);
-  check(before.tokensUsed === 0 && before.tokensLimit > 0 && before.tokensLeft === before.tokensLimit, "a new user starts with nothing used and the whole limit left");
+  console.log(`  usage at start: ${JSON.stringify(before.tokens)} (${before.plan})`);
+  check(before.tokens.length > 0 && before.tokens.every((t) => t.used === 0 && t.limit > 0), "a new user starts with token limits and nothing used");
   await page.waitForFunction(() => document.querySelector(".composer-model")?.textContent?.length > 0, null, { timeout: 15000 });
   await page.screenshot({ path: `${shots}/2-empty.png` });
   const listed = await (await page.request.get(`${app}/api/models`)).json();
@@ -80,8 +80,8 @@ try {
 
   await page.waitForTimeout(1500);
   const after = await (await page.request.get(`${app}/api/usage`)).json();
-  console.log(`  usage after one message: ${after.tokensUsed} used, ${after.tokensLeft} left; card says ${JSON.stringify(await page.locator(".usage-left").innerText())}`);
-  check(after.tokensUsed > 0 && after.tokensLeft === after.tokensLimit - after.tokensUsed && after.day.length > 0, "usage counts the chat, and used + left = the limit");
+  console.log(`  usage after one message: ${JSON.stringify(after.tokens)}; card says ${JSON.stringify(await page.locator(".usage-left").innerText())}`);
+  check(after.tokens.every((t) => t.used > 0) && after.day.length > 0, "usage counts the chat");
 
   await ask("What is my favourite colour? One word.");
   check(/teal/i.test(await lastAnswer()), "the model sees the earlier messages");

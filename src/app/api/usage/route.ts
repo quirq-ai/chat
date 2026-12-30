@@ -13,6 +13,7 @@ export async function GET() {
       return Response.json(await usageFor(await keyFor(userId, true)));
     }
   } catch (e) {
-    return Response.json({ error: e instanceof Error ? e.message : "Could not read your usage." }, { status: 502 });
+    const status = e instanceof GatewayError && e.status === 403 ? 403 : 502; // 403: an admin blocked the account
+    return Response.json({ error: e instanceof Error ? e.message : "Could not read your usage." }, { status });
   }
 }
