@@ -1,6 +1,6 @@
 "use client";
 // API keys: the owner's keys with their use, a form to make one (name, expiry, models), and the new key, shown once.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyView, Owner } from "@/lib/developer";
 import { Code, CopyButton } from "./Code";
 import { OwnerPicker, compact, readJson, when } from "./Developers";
@@ -28,13 +28,17 @@ export function Keys(p: {
   const [made, setMade] = useState<{ key: KeyView; secret: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
+  // Only the latest answer counts: switching to a team while your own keys load must not show yours as the team's.
+  const latest = useRef(0);
   const load = useCallback(async () => {
+    const mine = ++latest.current;
     try {
       const body = await readJson<{ keys: Row[] }>(await fetch(`/api/developer/keys?owner=${encodeURIComponent(owner.id)}`));
+      if (mine !== latest.current) return;
       setRows(body.keys);
       setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      if (mine === latest.current) setError((e as Error).message);
     }
   }, [owner.id]);
 
