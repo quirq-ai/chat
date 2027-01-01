@@ -63,9 +63,10 @@ export async function errorOf(res: Response): Promise<GatewayError> {
   return new GatewayError(res.status, message || `The inference API answered ${res.status}.`);
 }
 
-// The gateway also lists its speech and embedding models (whisper, kokoro, ...). They can't chat, so the app
-// never offers them and never sends a chat to one.
-const NOT_CHAT = /whisper|kokoro|piper|parakeet|tts|transcri|speech|embed|rerank/i;
+// The gateway also lists its speech and embedding models (whisper, kokoro, maya, bge-m3, ...). They can't chat, so
+// the app never offers them and never sends a chat to one. Without INFERENCE_MODEL the first chat model is the
+// default, so one missing here becomes every new chat's model.
+const NOT_CHAT = /whisper|kokoro|maya|piper|parakeet|tts|transcri|speech|voice|embed|bge|e5-|gte-|nomic|rerank/i;
 export const isChatModel = (id: string) => !NOT_CHAT.test(id);
 
 let modelCache: { at: number; ids: string[] } | null = null;

@@ -33,13 +33,13 @@ const ask = (secret, model, extra = {}) =>
 const user = await bapi.users.createUser({ emailAddress: [email], username: `dev${stamp}`, firstName: "Dev", skipPasswordRequirement: true });
 console.log("throwaway user made");
 let org = null;
-let browser;
+let browser, page;
 try {
   browser = await chromium.launch(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {});
   await clerkSetup();
   const ctx = await browser.newContext({ viewport: { width: 1360, height: 900 }, deviceScaleFactor: 2 });
   await ctx.grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(app).origin });
-  const page = await ctx.newPage();
+  page = await ctx.newPage();
   const errors = [];
   page.on("pageerror", (e) => errors.push(e.message));
   await setupClerkTestingToken({ page });
@@ -50,6 +50,9 @@ try {
   const link = page.getByRole("link", { name: "Developers" });
   await link.waitFor({ timeout: 30_000 });
   check(true, "the sidebar has a Developers link");
+  const offered = await (await page.request.get(`${app}/api/models`)).json();
+  check(offered.models?.length > 0 && offered.models.every((m) => !/whisper|kokoro|maya|bge|embed/i.test(m)) && offered.models.includes(offered.default),
+    `the chat offers only chat models, and one of them as the default (${offered.models?.join(", ")}; ${offered.default})`);
   await link.click();
   await page.waitForURL(/\/developers/);
 
@@ -227,6 +230,7 @@ try {
   check(errors.length === 0, `no errors in the page${errors.length ? `: ${errors.join(" | ")}` : ""}`);
 } catch (e) {
   check(false, `the run stopped early: ${e.message.split("\n")[0]}`);
+  await page?.screenshot({ path: `${shots}/stopped.png`, fullPage: true }).catch(() => {});
 } finally {
   await browser?.close();
   for (const subject of [user.id, org?.id].filter(Boolean)) {
