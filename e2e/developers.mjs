@@ -202,12 +202,21 @@ try {
 
   // ---- A team ----
   org = await bapi.organizations.createOrganization({ name: `e2e team ${stamp}`, createdBy: user.id });
+  // The user's own keys answer slowly (as on a slow link), and the team is picked before they come.
+  const mineSlow = (url) => url.pathname === "/api/developer/keys" && url.searchParams.get("owner") === user.id;
+  await page.route(mineSlow, async (route) => {
+    await new Promise((r) => setTimeout(r, 4000));
+    await route.continue().catch(() => {});
+  });
   await page.reload();
   const picker = page.locator(".owner-pick select");
   await picker.waitFor({ timeout: 30_000 });
   await picker.selectOption(org.id);
   await page.getByText("This team has no keys yet.").waitFor({ timeout: 30_000 });
-  check(true, "a team the user is in can be picked, and starts with no keys");
+  await page.waitForTimeout(5000);
+  check(await page.getByText("This team has no keys yet.").isVisible() && (await page.locator("tr", { hasText: "e2e-speech" }).count()) === 0,
+    "a team the user is in can be picked, and starts with no keys, even when their own keys answer late");
+  await page.unroute(mineSlow);
   const teamKey = await makeKey("e2e-team");
   await page.getByRole("button", { name: "I saved it" }).click();
   const tk = (await keysOf(org.id)).find((k) => k.name === "e2e-team");

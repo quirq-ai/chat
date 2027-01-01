@@ -1,7 +1,7 @@
 "use client";
 // Usage: meters for each token limit and use per model (the same view as the chat's usage panel), then the latest
 // requests at the gateway, with why any failed.
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { Owner } from "@/lib/developer";
 import type { RequestRow, Usage } from "@/lib/inference";
 import { UsageDetails, planName } from "../Usage";
@@ -49,12 +49,16 @@ export function UsageTab({ owners, owner, setOwner }: { owners: Owner[]; owner: 
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    let live = true; // an answer for the owner picked before this one is dropped
     setUsage(undefined);
     setError(null);
     fetch(`/api/developer/usage?owner=${encodeURIComponent(owner.id)}`)
       .then((r) => readJson<{ usage: Usage | null }>(r))
-      .then((b) => setUsage(b.usage))
-      .catch((e: Error) => setError(e.message));
+      .then((b) => live && setUsage(b.usage))
+      .catch((e: Error) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
   }, [owner.id]);
 
   return (
@@ -94,21 +98,25 @@ function Requests({ owner }: { owner: Owner }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  // Only the latest answer counts, so another owner's or the other filter's list never lands here late.
+  const latest = useRef(0);
   const load = useCallback(
     async (before?: number) => {
+      const mine = ++latest.current;
       setBusy(true);
       try {
         const q = new URLSearchParams({ owner: owner.id });
         if (before) q.set("before", String(before));
         if (errorsOnly) q.set("errors", "1");
         const page = await readJson<{ requests: RequestRow[]; next_before_id: number | null }>(await fetch(`/api/developer/requests?${q}`));
+        if (mine !== latest.current) return;
         setRows((r) => (before && r ? [...r, ...page.requests] : page.requests));
         setNext(page.next_before_id);
         setError(null);
       } catch (e) {
-        setError((e as Error).message);
+        if (mine === latest.current) setError((e as Error).message);
       } finally {
-        setBusy(false);
+        if (mine === latest.current) setBusy(false);
       }
     },
     [owner.id, errorsOnly],
