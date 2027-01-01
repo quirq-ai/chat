@@ -59,6 +59,30 @@ much of your plan you have used.
   on every request (`image_url` / `video_url` data URLs, with the clip's words next to it), so follow-ups
   can ask about them; older ones become a note. A photo costs the model about 1,000 to 3,000 tokens, a
   minute of clip about 12,000. Limits are in `src/lib/media-limits.ts`.
+- **Developers** (`/developers`, from the sidebar) is where people use the inference API outside the chat:
+  - **API keys**: make keys (a name, an expiry of 30, 90 or 365 days or none, and every model or only
+    the ones picked, as `model:<name>` scopes), see each one's requests and tokens in the last 30 days,
+    and revoke them. A secret is shown once, with a curl to try it. Up to 5 live keys each, not counting
+    the chat's own key (which can't be revoked here), and 10 new keys a day. Keys carry the owner's plan
+    as the claim `plan`.
+  - **Teams**: everyone in a Clerk organization (an xo team) can pick it at the top and see its keys and
+    usage; its admins (`org:admin`) can make and revoke its keys, which belong to the team (`subject` is
+    the `org_` id) and count toward the team's limits.
+  - **Usage**: the same meters as the sidebar card, when tokens free up again once a limit is reached,
+    and the latest requests (`/v1/usage/requests` on the gateway: time, key, model, tokens, time to the
+    first token, and in words why one failed), with all or only failed ones, and older pages.
+  - **Quickstart** and **Tools**: the base URL, examples in curl, Python and JavaScript (chat, streaming,
+    tool calling, images, speech to text, text to speech, usage), and the setup for opencode, Continue,
+    Cursor, Aider and LangChain.
+  - **Models**: what the gateway serves now (`/v1/models`), what each is for and its endpoint.
+  - **Playground**: try a chat model with a system prompt, reasoning effort, temperature and max tokens;
+    it streams through the server with the person's own key (`POST /api/developer/playground`) and shows
+    tokens and timings, and **View code** turns the conversation into an API call.
+  - **Plan**: the plans side by side (from the gateway's `/v1/plans`), and **Request Pro** with a note.
+    An admin answers in chat-admin's Plans page, through `/api/admin/plan-requests` (read token) and
+    `/api/admin/plan-requests/<id>` and `/api/admin/plans` (write token: HKDF info `chat admin write api
+    v1`, or `CHAT_ADMIN_WRITE_TOKEN`). Approving sets `plan` in the person's Clerk public metadata and
+    on every key they have, so the gateway applies it at once.
 - **Limits** are the user's plan at the gateway: requests a minute, requests at once, and tokens over
   one or more windows of time. An answer with tools makes a request per round, so it can hit the
   per-minute limit part-way: it then waits as long as the gateway says (up to a minute, shown under
@@ -203,6 +227,14 @@ docker run --rm --network host -e PORT=3210 --env-file .env.local -e INFERENCE_B
 ```
 
 Then it revokes the user's keys and deletes the user.
+
+`e2e/developers.mjs` checks the Developers page with a throwaway user and a gateway: the chat's key
+listed and not revocable, making a key (shown once, then gone), a key limited to one model refused
+other models (403 `model_not_allowed`) and expiring in 30 days, each key's use, the latest requests
+(and only failed ones), every example and tool setup, the models, a streamed playground answer with
+its code, a Pro request approved with the admin write token (and refused with the read token), which
+moves the user and every key to Pro, revoking, a throwaway team's key and usage, and the phone layout.
+`node --env-file=.env.local e2e/developers.mjs http://localhost:3210 http://127.0.0.1:8080/v1 shots/`
 
 `e2e/pwa.mjs` checks the app installs (Chromium reports no installability errors; manifest, icons and
 the Apple icon are right), that the service worker controls the page and a chat still streams through

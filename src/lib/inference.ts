@@ -118,15 +118,15 @@ type GatewayUsage = {
   limits: {
     rpm: number | null;
     concurrency: number | null;
-    tokens?: TokenLimit[]; // a gateway from before token windows has only the 24-hour limit below
+    tokens?: { seconds: number; limit: number; used: number; frees_at?: number | null }[]; // a gateway from before token windows has only the 24-hour limit below
     tokens_per_day: number | null;
     tokens_last_24h: number;
   };
 };
 
 export type ModelUsage = { model: string; requests: number; inputTokens: number; outputTokens: number };
-/** At most `limit` tokens in any `seconds`, across all the user's keys. */
-export type TokenLimit = { seconds: number; limit: number; used: number };
+/** At most `limit` tokens in any `seconds`, across all the user's keys. freesAt: when a full one is under its limit again (unix s). */
+export type TokenLimit = { seconds: number; limit: number; used: number; freesAt: number | null };
 export type Usage = {
   plan: string | null;
   tokens: TokenLimit[]; // shortest window first; empty: no limit
@@ -151,10 +151,78 @@ export async function usageFor(key: string): Promise<Usage> {
   const { rpm, concurrency, tokens, tokens_per_day: limit, tokens_last_24h: used } = day.limits;
   return {
     plan: day.plan,
-    tokens: tokens ?? (limit === null ? [] : [{ seconds: 86_400, limit, used }]),
+    tokens: tokens
+      ? tokens.map((t) => ({ seconds: t.seconds, limit: t.limit, used: t.used, freesAt: t.frees_at ?? null }))
+      : limit === null
+        ? []
+        : [{ seconds: 86_400, limit, used, freesAt: null }],
     rpm,
     concurrency,
     day: byModel(day),
     month: byModel(month),
   };
+}
+
+let allModelCache: { at: number; ids: string[] } | null = null;
+
+/** Every model the gateway serves now, speech models included (listModels keeps only those that chat). */
+export async function listAllModels(key: string): Promise<string[]> {
+  if (allModelCache && Date.now() - allModelCache.at < 30_000) return allModelCache.ids;
+  const res = await gatewayFetch(key, "/models", { signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw await errorOf(res);
+  const body = (await res.json()) as { data?: { id: string }[] };
+  const ids = (body.data ?? []).map((m) => m.id);
+  allModelCache = { at: Date.now(), ids };
+  return ids;
+}
+
+/** One request at the gateway, as GET /v1/usage/requests gives it: never any text. */
+export type RequestRow = {
+  id: number;
+  ts: number;
+  key: string;
+  key_id: string | null;
+  model: string | null;
+  endpoint: string | null;
+  status: number | null;
+  refused: string | null;
+  prompt_tokens: number | null;
+  cached_tokens: number | null;
+  completion_tokens: number | null;
+  latency_ms: number | null;
+  ttft_ms: number | null;
+};
+
+/** The latest requests of the key's user or org, newest first. */
+export async function requestsFor(
+  key: string,
+  o: { limit?: number; beforeId?: number; status?: "ok" | "error" } = {},
+): Promise<{ requests: RequestRow[]; next_before_id: number | null }> {
+  const q = new URLSearchParams({ limit: String(o.limit ?? 50) });
+  if (o.beforeId) q.set("before_id", String(o.beforeId));
+  if (o.status) q.set("status", o.status);
+  const res = await gatewayFetch(key, `/usage/requests?${q}`, { signal: AbortSignal.timeout(10_000) });
+  if (!res.ok) throw await errorOf(res);
+  return res.json();
+}
+
+/** Each key of the key's user or org that has been used, with its requests and tokens in the last `days` days. */
+export type KeyUse = { key: string; key_id: string | null; requests: number; errors: number; prompt_tokens: number; completion_tokens: number; last_used: number | null };
+export async function keyUseFor(key: string, days = 30): Promise<KeyUse[]> {
+  const res = await gatewayFetch(key, `/usage/keys?days=${days}`, { signal: AbortSignal.timeout(10_000) });
+  if (res.status === 404) return []; // a gateway from before /v1/usage/keys
+  if (!res.ok) throw await errorOf(res);
+  return ((await res.json()) as { keys: KeyUse[] }).keys;
+}
+
+/** What each plan allows, from the gateway's public GET /v1/plans. null if it did not answer. */
+export type PlanLimits = { rpm: number | null; concurrency: number | null; tokens: { seconds: number; limit: number }[] };
+export async function gatewayPlans(): Promise<Record<string, PlanLimits> | null> {
+  try {
+    const res = await fetch(`${BASE_URL}/plans`, { cache: "no-store", signal: AbortSignal.timeout(5_000) });
+    if (!res.ok) return null;
+    return ((await res.json()) as { plans: Record<string, PlanLimits> }).plans;
+  } catch {
+    return null;
+  }
 }

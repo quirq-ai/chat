@@ -161,6 +161,26 @@ function open(): DatabaseSync {
       created_at INTEGER NOT NULL
     );
   `);
+  // Requests to move to another plan, made on the Developers page and decided by an admin in chat-admin.
+  // status: pending, approved, declined or cancelled (by the user). At most one pending per user.
+  d.exec(`
+    CREATE TABLE IF NOT EXISTS plan_requests (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL DEFAULT '',
+      plan TEXT NOT NULL,
+      from_plan TEXT NOT NULL,
+      note TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending',
+      reply TEXT NOT NULL DEFAULT '',
+      decided_by TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      decided_at INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS plan_requests_by_user ON plan_requests (user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS plan_requests_by_status ON plan_requests (status, created_at);
+  `);
   db = d;
   return d;
 }
@@ -339,4 +359,73 @@ export function adminUsers(): AdminUserRow[] {
       )
       .all(),
   );
+}
+
+// ---- plan requests ----
+export type PlanRequestStatus = "pending" | "approved" | "declined" | "cancelled";
+export type PlanRequest = {
+  id: string;
+  userId: string;
+  email: string;
+  name: string;
+  plan: string;
+  fromPlan: string;
+  note: string;
+  status: PlanRequestStatus;
+  reply: string;
+  decidedBy: string;
+  createdAt: number;
+  decidedAt: number | null;
+};
+const PLAN_REQUEST_COLUMNS = `id, user_id AS userId, email, name, plan, from_plan AS fromPlan, note, status, reply,
+  decided_by AS decidedBy, created_at AS createdAt, decided_at AS decidedAt`;
+const NOTE_MAX = 1000;
+
+/** The user's latest plan request, pending or decided. */
+export function latestPlanRequest(userId: string): PlanRequest | null {
+  const row = open()
+    .prepare(`SELECT ${PLAN_REQUEST_COLUMNS} FROM plan_requests WHERE user_id = ? ORDER BY created_at DESC LIMIT 1`)
+    .get(userId);
+  return row ? { ...(row as PlanRequest) } : null;
+}
+
+/** A new pending request, or null when the user already has one pending. */
+export function createPlanRequest(r: { userId: string; email: string; name: string; plan: string; fromPlan: string; note: string }): PlanRequest | null {
+  const d = open();
+  if (d.prepare("SELECT 1 FROM plan_requests WHERE user_id = ? AND status = 'pending'").get(r.userId)) return null;
+  const id = randomUUID();
+  d.prepare(
+    `INSERT INTO plan_requests (id, user_id, email, name, plan, from_plan, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(id, r.userId, r.email, r.name, r.plan, r.fromPlan, r.note.trim().slice(0, NOTE_MAX), Date.now());
+  return latestPlanRequest(r.userId);
+}
+
+/** Withdraws the user's pending request. */
+export function cancelPlanRequest(userId: string): boolean {
+  const r = open()
+    .prepare("UPDATE plan_requests SET status = 'cancelled', decided_at = ? WHERE user_id = ? AND status = 'pending'")
+    .run(Date.now(), userId);
+  return Number(r.changes) > 0;
+}
+
+/** For chat-admin: requests newest first, all or of one status. */
+export function planRequests(status?: PlanRequestStatus, limit = 200): PlanRequest[] {
+  const d = open();
+  const rows = status
+    ? d.prepare(`SELECT ${PLAN_REQUEST_COLUMNS} FROM plan_requests WHERE status = ? ORDER BY created_at DESC LIMIT ?`).all(status, limit)
+    : d.prepare(`SELECT ${PLAN_REQUEST_COLUMNS} FROM plan_requests ORDER BY created_at DESC LIMIT ?`).all(limit);
+  return plain<PlanRequest>(rows);
+}
+
+export function planRequest(id: string): PlanRequest | null {
+  const row = open().prepare(`SELECT ${PLAN_REQUEST_COLUMNS} FROM plan_requests WHERE id = ?`).get(id);
+  return row ? { ...(row as PlanRequest) } : null;
+}
+
+/** Records an admin's decision on a pending request; false if it is no longer pending. */
+export function decidePlanRequest(id: string, status: "approved" | "declined", by: string, reply: string): boolean {
+  const r = open()
+    .prepare("UPDATE plan_requests SET status = ?, decided_by = ?, reply = ?, decided_at = ? WHERE id = ? AND status = 'pending'")
+    .run(status, by.slice(0, 200), reply.trim().slice(0, NOTE_MAX), Date.now(), id);
+  return Number(r.changes) > 0;
 }

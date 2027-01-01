@@ -45,6 +45,7 @@ export const ToolIcon = (p: P) => (
 export const PlugIcon = (p: P) => <Stroke {...p} at="0 0" d="M12 22v-5 M9 8V2 M15 8V2 M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z" />;
 // A tray with an arrow into it, for installing the app (Lucide's "download", ISC).
 export const InstallIcon = (p: P) => <Stroke {...p} at="0 0" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4 M7 10l5 5 5-5 M12 15V3" />;
+export const CodeIcon = (p: P) => <Stroke {...p} at="0 0" d="M8 7 L3 12 L8 17 M16 7 L21 12 L16 17 M13.5 5 L10.5 19" />;
 export const PlusIcon = (p: P) => <Stroke {...p} at="5 5" d="M7 0 L7 14 M0 7 L14 7" />;
 export const AlertIcon = (p: P) => <Stroke {...p} at="2.5 3" d="M9.5 0 L19 17 L0 17 Z M9.5 6.5 L9.5 10.5 M9.5 13.5 L9.5 13.6" />;
 
