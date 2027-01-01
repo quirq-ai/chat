@@ -18,6 +18,7 @@ import {
   MoreIcon,
   NewChatIcon,
   PaperclipIcon,
+  CodeIcon,
   PlugIcon,
   RetryIcon,
   ScreenShareIcon,
@@ -606,6 +607,10 @@ export function ChatApp({ conversations: initialList, initial, userName, keyErro
           <span>Connectors</span>
           {connectors.length > 0 && <span className="side-count">{connectors.filter((c) => c.enabled && c.status === "ok").length}</span>}
         </button>
+        <a className="side-link" href="/developers">
+          <CodeIcon size={16} />
+          <span>Developers</span>
+        </a>
         {install && (
           <>
             <button
